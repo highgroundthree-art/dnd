@@ -33,3 +33,6 @@
 [hidden]{display:none!important}
 .form-row{align-items:start}
 .button{background:var(--accent,#d69c73)}
+.chef-sign{font:italic 22px Georgia,serif;color:var(--accent,#d69c73);margin:-6px 0 30px}
+.hero h1 em,h2 em,.eyebrow{color:var(--accent,#d49a73)}
+.nav-cta{border-color:var(--accent,#b68163)}

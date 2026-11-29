@@ -88,14 +88,14 @@ const parse = (s, fallback) => { try { return { ...fallback, ...JSON.parse(s || 
 // Everything the rest of the app needs to know about one chef.
 function hydrate(db, row) {
   if (!row) return null;
-  const profile = parse(row.profile_json, { intro: chefDefaults.intro, timeZone: chefDefaults.timeZone });
+  const profile = parse(row.profile_json, { intro: chefDefaults.intro, timeZone: chefDefaults.timeZone, serviceArea: '' });
   const services = parse(row.services_json, chefDefaults.services);
   for (const key of Object.keys(services)) if (!platform.services[key]?.live) services[key] = false;
   const menus = db.prepare("SELECT data_json FROM chef_menus WHERE chef_id = ? AND active = 1 AND service = 'dinner' ORDER BY position").all(row.id)
     .map(r => JSON.parse(r.data_json));
   return {
     id: row.id, slug: row.slug, name: row.name, email: row.email, feedKey: row.feed_key, status: row.status,
-    intro: profile.intro, timeZone: profile.timeZone,
+    intro: profile.intro, timeZone: profile.timeZone, serviceArea: profile.serviceArea || '',
     settings: applyPlatformLimits(parse(row.settings_json, chefDefaults.booking)),
     services, branding: parse(row.branding_json, chefDefaults.branding), menus
   };

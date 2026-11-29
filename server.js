@@ -6,7 +6,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { createMailer, requestEmails, emailConfig } from './mailer.js';
 import { findMenu, menuName, guestLimits, quote, checkDinnerDate, publicCatalog, todayIn } from './booking.js';
 import { setupCalendar, dateConflict, availability, addBlock, removeBlock, calendarRange, calendarFeed } from './calendar.js';
-import { setupChefs, adoptOrphans, createChef, chefBySlug, firstChef, login, logout, chefForSession, loginLimiter } from './chefs.js';
+import { setupChefs, adoptOrphans, createChef, chefBySlug, chefById, firstChef, login, logout, chefForSession, loginLimiter } from './chefs.js';
+import { deskMenus, saveMenu, duplicateMenu, saveSettings, ACCENTS, unitSuggestions } from './controls.js';
+import { equipment } from './config/menus.js';
 import { platform } from './config/platform.js';
 
 const publicRoot = resolve('public');
@@ -76,8 +78,9 @@ export async function createApp({
   };
   const clean = (v, max) => typeof v === 'string' ? v.trim().slice(0, max) : '';
   const deskProfile = chef => ({
-    id: chef.id, slug: chef.slug, name: chef.name, email: chef.email, settings: chef.settings, services: chef.services, branding: chef.branding,
-    platformServices: platform.services, pageUrl: `${siteUrl}/c/${chef.slug}`, feedUrl: `${siteUrl}/calendar/${chef.slug}.ics?key=${chef.feedKey}`
+    id: chef.id, slug: chef.slug, name: chef.name, email: chef.email, intro: chef.intro, serviceArea: chef.serviceArea,
+    settings: chef.settings, services: chef.services, branding: chef.branding, accents: ACCENTS,
+    platformServices: platform.services, limits: platform.limits, pageUrl: `${siteUrl}/c/${chef.slug}`, feedUrl: `${siteUrl}/calendar/${chef.slug}.ics?key=${chef.feedKey}`
   });
 
   async function handlePublic(chef, rest, req, res, url) {
@@ -181,6 +184,26 @@ export async function createApp({
     const blockMatch = rest.match(/^blocks\/([a-f0-9-]{36})$/);
     if (blockMatch && req.method === 'DELETE') {
       return removeBlock(db, chef.id, blockMatch[1]) ? send(res, 200, { removed: blockMatch[1] }) : send(res, 404, { error: 'Block not found.' });
+    }
+    if (rest === 'menus' && req.method === 'GET') {
+      return send(res, 200, { menus: deskMenus(db, chef.id), limits: platform.limits.dinner, units: unitSuggestions, equipment });
+    }
+    const menuMatch = rest.match(/^menus\/([a-z0-9-]{1,60})(\/duplicate)?$/);
+    if (menuMatch && req.method === 'PUT' && !menuMatch[2]) {
+      if (!requireJson(req, res)) return;
+      const result = saveMenu(db, chef.id, menuMatch[1], await body(req));
+      return result.error ? send(res, result.status, { error: result.error }) : send(res, 200, result);
+    }
+    if (menuMatch && req.method === 'POST' && menuMatch[2]) {
+      if (!requireJson(req, res)) return;
+      const result = duplicateMenu(db, chef.id, menuMatch[1]);
+      return result.error ? send(res, result.status, { error: result.error }) : send(res, 201, result);
+    }
+    if (rest === 'settings' && req.method === 'PUT') {
+      if (!requireJson(req, res)) return;
+      const result = saveSettings(db, chef, await body(req));
+      if (result.error) return send(res, 400, { error: result.error });
+      return send(res, 200, { chef: deskProfile(chefById(db, chef.id)) });
     }
     return send(res, 404, { error: 'Not found.' });
   }

@@ -2,6 +2,14 @@
 
 A subscription platform for private chefs. Each chef gets their own booking page, menus and prices, request desk, calendar and calendar feed. The first service is the date-night dinner (a chef cooks and serves in the customer's home). In-home meal prep and meal prep with delivery are defined as separate services, switched off until they launch.
 
+## Demo
+
+```bash
+npm run demo
+```
+
+Starts a fresh demo (separate `data/demo.sqlite`, reset each run) with Chef Lisa set up: her personalized booking page, sample bookings in her desk, a blocked date range. It prints the addresses, Lisa's sign-in, and the addresses to use from a phone on the same Wi-Fi.
+
 ## Run locally
 
 Requires Node.js 22.9 or newer. No third-party packages are needed. Settings are read from a `.env` file if one exists; copy `.env.example` to `.env` to start.
@@ -30,6 +38,11 @@ Run `npm test` for the full test suite.
 - Every desk route (`/api/desk/...`) is scoped to the signed-in chef: a chef can't see or change another chef's requests, blocks or calendar.
 - The desk has the request list (filters, search, status, quote, arrival time, private notes) and the calendar (month view, block dates).
 
+## Chef controls (desk)
+
+- **Menus and prices:** edit each menu's name, description, courses, chef fee, extra-guest price, grocery estimate, guest limits, grill requirement and allergens. For each ingredient the chef chooses "Customer buys" or "I bring it" and sets their price for items they bring. A live preview shows what customers see and what the chef receives. Menus can be hidden (at least one must show) and duplicated (copies start hidden). Every value is checked against the platform limits on the server.
+- **Settings:** headline, about-you text, service area and accent color (from a curated set) for the booking page; booking window, soonest booking, guest limits and dinners per day; services (only launched services can be turned on).
+
 ## Menus, pricing and dates
 
 - Each chef's menus are stored in the database. New chefs start with the four sample menus in `config/menus.js` (prices are samples). Each ingredient is `customer` (on the customer's grocery list) or `chef` (the chef brings it; billed through the business). Menus can require equipment; the steak dinner requires a gas or pellet grill.
@@ -50,4 +63,4 @@ When a request comes in, the chef gets an alert with every detail; replying goes
 
 ## Not built yet
 
-Booking payment (Stripe Connect placeholder), chef controls in the desk (menu and price editor, services, branding), chef sign-up and subscription billing, in-home and off-site prep services, grocery lists to Instacart, the AI dinner guide, spam protection, deployment. Before a public launch: HTTPS, a durable hosted database, privacy policy and terms, a verified email domain, rate limiting on public forms.
+Booking payment (Stripe Connect placeholder), chef photo upload, chef sign-up and subscription billing, in-home and off-site prep services, grocery lists to Instacart, the AI dinner guide, spam protection, deployment. Before a public launch: HTTPS, a durable hosted database, privacy policy and terms, a verified email domain, rate limiting on public forms.

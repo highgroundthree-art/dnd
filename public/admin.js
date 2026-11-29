@@ -255,6 +255,10 @@ function showView(view) {
   $('#requests-view').hidden = view !== 'requests';
   $('#requests-toolbar').hidden = view !== 'requests';
   $('#calendar-view').hidden = view !== 'calendar';
+  $('#menus-view').hidden = view !== 'menus';
+  $('#settings-view').hidden = view !== 'settings';
+  if (view === 'menus') loadMenus();
+  if (view === 'settings') renderSettings();
   if (view === 'calendar') {
     if (cal.month) { loadCalendar(); return; }
     // Open on the month of the first bookable date, so the chef sees what's coming.
@@ -335,3 +339,208 @@ $('#block-start').addEventListener('change', e => { if (!$('#block-end').value |
 $('#prev-month').addEventListener('click', () => { cal.month = shiftMonth(cal.month, -1); loadCalendar(); });
 $('#next-month').addEventListener('click', () => { cal.month = shiftMonth(cal.month, 1); loadCalendar(); });
 document.querySelectorAll('.view-tab').forEach(b => b.addEventListener('click', () => showView(b.dataset.view)));
+
+// ----- Menus and prices -----
+const mx = { menus: [], limits: null, units: [], equipment: {}, selected: null, draft: null, saved: '' };
+const usd = n => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: Number.isInteger(n) ? 0 : 2 }).format(n);
+const r5 = n => Math.round(n / 5) * 5;
+const clone = o => JSON.parse(JSON.stringify(o));
+const menuDirty = () => mx.draft && JSON.stringify(mx.draft) !== mx.saved;
+
+async function loadMenus(keepId) {
+  try {
+    const data = await api('/api/desk/menus');
+    Object.assign(mx, { menus: data.menus, limits: data.limits, units: data.units, equipment: data.equipment });
+    const id = keepId || mx.selected || mx.menus[0]?.id;
+    pickMenu(id, true);
+  } catch (error) { if (error.message !== 'Unauthorized') toast(error.message); }
+}
+
+function pickMenu(id, force = false) {
+  if (!force && id !== mx.selected && menuDirty() && !window.confirm('You have unsaved changes to this menu. Leave without saving?')) return;
+  const m = mx.menus.find(x => x.id === id);
+  mx.selected = m?.id || null;
+  mx.draft = m ? clone({ ...m, minGuests: m.minGuests ?? state.chef.settings.minGuests, maxGuests: m.maxGuests ?? state.chef.settings.maxGuests }) : null;
+  mx.saved = JSON.stringify(mx.draft);
+  renderMenuList(); renderMenuEditor();
+}
+
+function menuPrice(m) {
+  const supplies = m.ingredients.filter(i => i.suppliedBy === 'chef').reduce((s, i) => s + (Number(i.chefPrice) || 0), 0);
+  const fee = Number(m.pricing.chefFeeForTwo) || 0;
+  const g = m.groceryEstimateForTwo;
+  return { fee, supplies, earn: fee + supplies, low: r5(fee + supplies + (Number(g.low) || 0)), high: r5(fee + supplies + (Number(g.high) || 0)) };
+}
+
+function renderMenuList() {
+  $('#menu-list').replaceChildren(...mx.menus.map(m => {
+    const p = menuPrice(m.id === mx.selected && mx.draft ? mx.draft : m);
+    return el('li', {}, el('button', { type: 'button', class: 'menu-pick', 'aria-current': String(m.id === mx.selected), onclick: () => pickMenu(m.id) },
+      el('span', { class: 'menu-pick-name' }, m.id === mx.selected && mx.draft ? mx.draft.name || 'Untitled menu' : m.name),
+      el('span', { class: 'menu-pick-meta' }, `${m.cuisine || 'Dinner'} · ${usd(p.low)}–${usd(p.high)} for two`),
+      el('span', { class: `menu-pick-state${m.active ? '' : ' is-hidden'}` }, m.active ? 'On your page' : 'Hidden')));
+  }));
+}
+
+function field(label, input, hint) {
+  const id = `f-${Math.random().toString(36).slice(2, 9)}`;
+  const control = input.matches('input, select, textarea') ? input : input.querySelector('input, select, textarea');
+  if (control) control.id = id;
+  return el('div', { class: 'field' }, el('label', { for: id }, label), input, hint ? el('p', { class: 'hint' }, hint) : null);
+}
+function moneyInput(value, onInput, attrs = {}) {
+  return el('div', { class: 'money' }, el('span', { 'aria-hidden': 'true' }, '$'), el('input', { inputmode: 'decimal', value: value ?? '', oninput: e => onInput(e.target.value), ...attrs }));
+}
+
+function renderMenuEditor() {
+  const box = $('#menu-editor');
+  const d = mx.draft;
+  if (!d) { box.replaceChildren(el('p', { class: 'detail-empty' }, 'Choose a menu to edit.')); return; }
+  const L = mx.limits;
+  const changed = () => { refreshPreview(); refreshDirty(); renderMenuList(); };
+  const set = (fn, rerender = false) => e => { fn(e?.target ? e.target.value : e); rerender ? renderMenuEditor() : null; changed(); };
+
+  // Live price preview: what customers see and what the chef keeps.
+  const preview = el('div', { class: 'price-preview', 'aria-live': 'polite' });
+  function refreshPreview() {
+    const p = menuPrice(d);
+    preview.replaceChildren(
+      el('p', { class: 'pp-label' }, 'Customers see'),
+      el('p', { class: 'pp-total' }, `${usd(p.low)}–${usd(p.high)} for two`),
+      el('p', { class: 'pp-line' }, `About ${usd(r5(p.low / 2))}–${usd(r5(p.high / 2))} per person, groceries included`),
+      el('p', { class: 'pp-label' }, 'You receive for two guests'),
+      el('p', { class: 'pp-earn' }, usd(p.earn)),
+      el('p', { class: 'pp-line' }, `${usd(p.fee)} chef fee${p.supplies ? ` + ${usd(p.supplies)} for the items you bring` : ''}. Each extra guest adds ${usd(Number(d.pricing.perExtraGuest) || 0)}.`));
+  }
+
+  const status = el('p', { class: 'save-state', role: 'status', 'aria-live': 'polite' });
+  function refreshDirty() { status.textContent = menuDirty() ? 'Unsaved changes' : ''; status.className = `save-state${menuDirty() ? ' is-dirty' : ''}`; }
+
+  // Courses
+  const courses = el('ol', { class: 'edit-courses' }, d.courses.map((c, i) => el('li', {},
+    el('input', { class: 'c-course', value: c.course, 'aria-label': `Course ${i + 1} label`, placeholder: 'To start', oninput: set(v => { c.course = v; }) }),
+    el('input', { class: 'c-dish', value: c.dish, 'aria-label': `Course ${i + 1} dish`, placeholder: 'Dish name', oninput: set(v => { c.dish = v; }) }),
+    el('textarea', { class: 'c-detail', rows: '2', 'aria-label': `Course ${i + 1} description`, placeholder: 'What makes it good, in a sentence', oninput: set(v => { c.detail = v; }) }, c.detail),
+    el('button', { type: 'button', class: 'btn btn-quiet btn-small', onclick: set(() => d.courses.splice(i, 1), true), 'aria-label': `Remove course ${i + 1}` }, 'Remove'))));
+  const addCourse = d.courses.length < L.maxCourses ? el('button', { type: 'button', class: 'btn btn-quiet btn-small', onclick: set(() => d.courses.push({ course: '', dish: '', detail: '' }), true) }, 'Add a course') : el('p', { class: 'hint' }, `That's the most courses a dinner can have (${L.maxCourses}).`);
+
+  // Ingredients
+  const unitList = el('datalist', { id: 'unit-list' }, mx.units.map(u => el('option', { value: u })));
+  const ingRows = d.ingredients.map((g, i) => el('tr', { class: g.suppliedBy === 'chef' ? 'is-chef' : '' },
+    el('td', {}, el('input', { value: g.item, 'aria-label': 'Ingredient', oninput: set(v => { g.item = v; }) })),
+    el('td', {}, el('input', { class: 'qty', inputmode: 'decimal', value: g.qty, 'aria-label': `Quantity of ${g.item}`, oninput: set(v => { g.qty = v; }) })),
+    el('td', {}, el('input', { class: 'unit', list: 'unit-list', value: g.unit, 'aria-label': `Unit for ${g.item}`, oninput: set(v => { g.unit = v; }) })),
+    el('td', {}, (() => { const sel = el('select', { 'aria-label': `Who buys ${g.item}`, onchange: set(v => { g.suppliedBy = v; if (v === 'chef' && g.chefPrice == null) g.chefPrice = 0; }, true) },
+      el('option', { value: 'customer' }, 'Customer buys'), el('option', { value: 'chef' }, 'I bring it')); sel.value = g.suppliedBy; return sel; })()),
+    el('td', {}, g.suppliedBy === 'chef' ? moneyInput(g.chefPrice, v => { g.chefPrice = v; changed(); }, { class: 'price', 'aria-label': `Your price for ${g.item}` }) : el('span', { class: 'none' }, '—')),
+    el('td', {}, el('button', { type: 'button', class: 'btn btn-quiet btn-small', onclick: set(() => d.ingredients.splice(i, 1), true), 'aria-label': `Remove ${g.item}` }, 'Remove'))));
+  const ingTable = el('table', { class: 'ing-table' },
+    el('thead', {}, el('tr', {}, ['Ingredient (for two guests)', 'Qty', 'Unit', 'Who buys it', 'Your price', ''].map(h => el('th', { scope: 'col' }, h)))),
+    el('tbody', {}, ingRows));
+
+  const hasGrill = d.requires?.includes('grill');
+  const activeBox = el('input', { type: 'checkbox', checked: d.active, onchange: e => { d.active = e.target.checked; changed(); } });
+  const grillBox = el('input', { type: 'checkbox', checked: hasGrill, onchange: e => { d.requires = e.target.checked ? ['grill'] : []; changed(); } });
+
+  const saveBtn = el('button', { class: 'btn btn-primary', type: 'submit' }, 'Save menu');
+  const form = el('form', { class: 'menu-form', novalidate: true, onsubmit: async e => {
+    e.preventDefault();
+    saveBtn.disabled = true; status.textContent = 'Saving…'; status.className = 'save-state';
+    try {
+      const payload = { ...d, contains: String(d.containsText ?? d.contains.join(', ')).split(',').map(s => s.trim()).filter(Boolean) };
+      delete payload.containsText;
+      const { menu } = await api(`/api/desk/menus/${d.id}`, { method: 'PUT', body: JSON.stringify(payload) });
+      const i = mx.menus.findIndex(m => m.id === d.id);
+      mx.menus[i] = { ...mx.menus[i], ...menu };
+      pickMenu(d.id, true);
+      toast(`Saved ${menu.name}`);
+    } catch (error) {
+      if (error.message !== 'Unauthorized') { status.textContent = error.message; status.className = 'save-state is-error'; }
+    } finally { saveBtn.disabled = false; }
+  } },
+    el('header', { class: 'menu-form-head' },
+      el('div', {}, el('h2', {}, d.name || 'Untitled menu'), el('p', { class: 'hint' }, d.cuisine || '')),
+      el('div', { class: 'head-actions' },
+        el('button', { type: 'button', class: 'btn btn-quiet', onclick: async () => {
+          if (menuDirty() && !window.confirm('Duplicate without saving your changes first?')) return;
+          try { const { menu } = await api(`/api/desk/menus/${d.id}/duplicate`, { method: 'POST', body: '{}' }); toast(`Made a hidden copy: ${menu.name}`); await loadMenus(menu.id); }
+          catch (error) { if (error.message !== 'Unauthorized') toast(error.message); }
+        } }, 'Duplicate'))),
+    el('div', { class: 'menu-grid-edit' },
+      el('div', { class: 'menu-main' },
+        el('section', { class: 'edit-block' }, el('h3', {}, 'On your page'),
+          field('Menu name', el('input', { value: d.name, maxlength: '60', oninput: set(v => { d.name = v; }) })),
+          el('div', { class: 'pair' },
+            field('Cuisine', el('input', { value: d.cuisine, maxlength: '40', placeholder: 'Northern Italian', oninput: set(v => { d.cuisine = v; }) })),
+            field('One-line description', el('input', { value: d.tagline, maxlength: '120', oninput: set(v => { d.tagline = v; }) }))),
+          el('label', { class: 'check' }, activeBox, el('span', {}, 'Show this menu on my booking page')),
+          el('label', { class: 'check' }, grillBox, el('span', {}, 'Customers need a gas or pellet grill for this menu'))),
+        el('section', { class: 'edit-block' }, el('h3', {}, 'Courses'), courses, addCourse),
+        el('section', { class: 'edit-block' }, el('h3', {}, 'Ingredients'),
+          el('p', { class: 'hint' }, 'Customers buy their groceries at their own store. Mark the specialty items you bring; your price for them is added to what customers pay you.'),
+          unitList, el('div', { class: 'table-wrap' }, ingTable),
+          el('button', { type: 'button', class: 'btn btn-quiet btn-small', onclick: set(() => d.ingredients.push({ item: '', qty: 1, unit: 'each', suppliedBy: 'customer' }), true) }, 'Add an ingredient'),
+          field('Contains (allergens, separated by commas)', el('input', { value: d.containsText ?? d.contains.join(', '), oninput: set(v => { d.containsText = v; }) })))),
+      el('aside', { class: 'menu-side' },
+        el('section', { class: 'edit-block' }, el('h3', {}, 'Prices'),
+          field('Your fee for two guests', moneyInput(d.pricing.chefFeeForTwo, v => { d.pricing.chefFeeForTwo = v; changed(); }), `Between ${usd(L.chefFeeForTwo.min)} and ${usd(L.chefFeeForTwo.max)}.`),
+          field('Each extra guest', moneyInput(d.pricing.perExtraGuest, v => { d.pricing.perExtraGuest = v; changed(); })),
+          el('p', { class: 'field-label' }, 'Grocery estimate for two'),
+          el('div', { class: 'pair' },
+            field('Low', moneyInput(d.groceryEstimateForTwo.low, v => { d.groceryEstimateForTwo.low = v; changed(); })),
+            field('High', moneyInput(d.groceryEstimateForTwo.high, v => { d.groceryEstimateForTwo.high = v; changed(); }))),
+          el('div', { class: 'pair' },
+            field('Fewest guests', el('input', { type: 'number', min: String(L.minGuests), max: String(L.maxGuests), value: d.minGuests, oninput: set(v => { d.minGuests = Number(v); }) })),
+            field('Most guests', el('input', { type: 'number', min: String(L.minGuests), max: String(L.maxGuests), value: d.maxGuests, oninput: set(v => { d.maxGuests = Number(v); }) }), `Up to ${L.maxGuests}, the most one chef can serve well at home.`)),
+          preview),
+        el('div', { class: 'save-row sticky-save' }, saveBtn, status))));
+  box.replaceChildren(form);
+  refreshPreview(); refreshDirty();
+}
+
+// ----- Settings -----
+function renderSettings() {
+  const c = state.chef;
+  if (!c) return;
+  const b = c.settings, L = c.limits;
+  const draft = { booking: { ...b }, services: { ...c.services }, branding: { ...c.branding }, intro: c.intro, serviceArea: c.serviceArea };
+  const num = (label, key, min, max, hint) => field(label, el('input', { type: 'number', min: String(min), max: String(max), value: draft.booking[key], oninput: e => { draft.booking[key] = Number(e.target.value); } }), hint);
+  const status = el('p', { class: 'save-state', role: 'status', 'aria-live': 'polite' });
+  const swatches = el('div', { class: 'swatches', role: 'radiogroup', 'aria-label': 'Accent color' }, c.accents.map(a => {
+    const input = el('input', { type: 'radio', name: 'accent', value: a, checked: draft.branding.accent === a, onchange: () => { draft.branding.accent = a; }, 'aria-label': `Accent ${a}` });
+    const sw = el('label', { class: 'swatch' }, input, el('span', { 'aria-hidden': 'true' }));
+    sw.style.setProperty('--sw', a);
+    return sw;
+  }));
+  const services = Object.entries(c.platformServices).map(([key, svc]) => el('label', { class: `service${svc.live ? '' : ' is-soon'}` },
+    el('input', { type: 'checkbox', checked: Boolean(draft.services[key]), disabled: !svc.live, onchange: e => { draft.services[key] = e.target.checked; } }),
+    el('span', {}, el('strong', {}, svc.label), el('span', { class: 'hint' }, svc.live ? svc.description : `${svc.description} Coming soon.`))));
+  const save = el('button', { class: 'btn btn-primary', type: 'submit' }, 'Save settings');
+  const form = $('#settings-form');
+  form.onsubmit = async e => {
+    e.preventDefault();
+    save.disabled = true; status.textContent = 'Saving…'; status.className = 'save-state';
+    try {
+      const { chef } = await api('/api/desk/settings', { method: 'PUT', body: JSON.stringify(draft) });
+      state.chef = chef; renderSettings(); toast('Settings saved');
+    } catch (error) { if (error.message !== 'Unauthorized') { status.textContent = error.message; status.className = 'save-state is-error'; } }
+    finally { save.disabled = false; }
+  };
+  form.replaceChildren(
+    el('section', { class: 'edit-block' }, el('h3', {}, 'Your booking page'),
+      field('Headline', el('input', { value: draft.branding.tagline, maxlength: '70', oninput: e => { draft.branding.tagline = e.target.value; } }), 'The first thing customers read, in your own words.'),
+      field('About you', el('textarea', { rows: '3', maxlength: '280', oninput: e => { draft.intro = e.target.value; } }, draft.intro), 'A sentence or two: where you trained, how you cook.'),
+      field('Where you cook', el('input', { value: draft.serviceArea, maxlength: '80', placeholder: 'Mesa, Gilbert and Tempe', oninput: e => { draft.serviceArea = e.target.value; } })),
+      el('p', { class: 'field-label' }, 'Accent color'), swatches,
+      el('a', { class: 'btn btn-quiet btn-small', href: `/c/${c.slug}`, target: '_blank', rel: 'noopener' }, 'View my booking page')),
+    el('section', { class: 'edit-block' }, el('h3', {}, 'Bookings'),
+      el('div', { class: 'pair' },
+        num('How far ahead customers can book (days)', 'windowDays', 7, L.booking.maxWindowDays, '30 is about a month. Up to a year.'),
+        num('Soonest booking (days from today)', 'minLeadDays', L.booking.minLeadDays, 60, `At least ${L.booking.minLeadDays}, so groceries arrive two days early.`)),
+      el('div', { class: 'pair' },
+        num('Fewest guests', 'minGuests', L.dinner.minGuests, L.dinner.maxGuests),
+        num('Most guests', 'maxGuests', L.dinner.minGuests, L.dinner.maxGuests, `Up to ${L.dinner.maxGuests}.`)),
+      num('Dinners per day', 'maxDinnersPerDay', 1, L.dinner.maxDinnersPerDay)),
+    el('section', { class: 'edit-block' }, el('h3', {}, 'Services'), el('div', { class: 'services' }, services)),
+    el('div', { class: 'save-row' }, save, status));
+}

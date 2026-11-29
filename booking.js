@@ -90,7 +90,7 @@ export function checkDinnerDate(dinnerDate, settings = bookingSettings(), today 
 export function publicCatalog(chef, today = todayIn(chef.timeZone)) {
   const settings = chef.settings;
   return {
-    chef: { slug: chef.slug, name: chef.name, intro: chef.intro },
+    chef: { slug: chef.slug, name: chef.name, intro: chef.intro, serviceArea: chef.serviceArea || '' },
     branding: chef.branding,
     services: Object.fromEntries(Object.entries(chef.services).filter(([, on]) => on).map(([k]) => [k, platform.services[k].label])),
     booking: { ...bookingWindow(settings, today), windowDays: settings.windowDays, deliveryDaysBeforeDinner: settings.deliveryDaysBeforeDinner },

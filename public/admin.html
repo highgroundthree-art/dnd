@@ -30,6 +30,8 @@
       <nav class="views" aria-label="Desk views">
         <button type="button" class="view-tab" data-view="requests" aria-pressed="true">Requests</button>
         <button type="button" class="view-tab" data-view="calendar" aria-pressed="false">Calendar</button>
+        <button type="button" class="view-tab" data-view="menus" aria-pressed="false">Menus and prices</button>
+        <button type="button" class="view-tab" data-view="settings" aria-pressed="false">Settings</button>
       </nav>
       <p class="topbar-count" id="count"></p>
       <button class="btn btn-quiet" id="refresh" type="button">Refresh</button>
@@ -91,6 +93,18 @@
         </section>
         <section class="feed-help" id="feed-help"></section>
       </aside>
+    </main>
+
+    <main class="menus-view" id="menus-view" hidden>
+      <aside class="menu-list" aria-label="Your menus">
+        <ul id="menu-list"></ul>
+        <p class="menu-list-note">Changes show on your booking page as soon as you save.</p>
+      </aside>
+      <section class="menu-editor" id="menu-editor" aria-live="polite"></section>
+    </main>
+
+    <main class="settings-view" id="settings-view" hidden>
+      <form class="settings-form" id="settings-form" novalidate></form>
     </main>
   </div>
 

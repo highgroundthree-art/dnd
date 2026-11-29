@@ -16,6 +16,24 @@ const longDate = iso => { const [y, m, d] = iso.split('-').map(Number); return n
 const fmtQty = q => { const whole = Math.floor(q), frac = q - whole; const f = { 0.25: '¼', 0.5: '½', 0.75: '¾' }[frac] || ''; return whole ? `${whole}${f}` : f || String(q); };
 
 let catalog = null;
+
+// The chef's own headline, words and color on their page.
+function personalize({ chef, branding }) {
+  const eyebrow = document.querySelector('#hero-eyebrow');
+  eyebrow.textContent = ['Private chef', chef.serviceArea || 'In your home'].join(' \u00b7 ').toUpperCase();
+  const tagline = (branding?.tagline || '').trim();
+  if (tagline) {
+    const title = document.querySelector('#hero-title');
+    // Set the last sentence in the accent italic, the way the site's headings are set.
+    const parts = tagline.match(/^(.*?[.!?])\s+(.+)$/);
+    if (parts) { title.replaceChildren(document.createTextNode(parts[1]), document.createElement('br'), Object.assign(document.createElement('em'), { textContent: parts[2] })); }
+    else title.textContent = tagline;
+  }
+  if (chef.intro) document.querySelector('#hero-intro').textContent = chef.intro;
+  const sign = document.querySelector('#chef-sign');
+  sign.textContent = `Chef ${chef.name}`; sign.hidden = false;
+  if (branding?.accent && /^#[0-9a-f]{6}$/i.test(branding.accent)) document.documentElement.style.setProperty('--accent', branding.accent);
+}
 let unavailable = new Set();
 const dateHint = document.createElement('span');
 dateHint.className = 'date-hint';
@@ -103,8 +121,8 @@ let quoteTicket = 0;
 fetch(`${api}/menus`).then(r => { if (!r.ok) throw new Error(); return r.json(); }).then(data => {
   catalog = data;
   cards.replaceChildren(...catalog.menus.map(card));
-  document.title = `${catalog.chef.name} | Date Night Dinners`;
-  if (catalog.branding?.accent && /^#[0-9a-f]{6}$/i.test(catalog.branding.accent)) document.documentElement.style.setProperty('--accent', catalog.branding.accent);
+  document.title = `Chef ${catalog.chef.name} | Date Night Dinners`;
+  personalize(catalog);
   for (const m of catalog.menus) { const o = el('option', '', m.name); o.value = m.id; select.append(o); }
   date.min = catalog.booking.earliest; date.max = catalog.booking.latest;
   document.querySelector('#timing-note').textContent = `Book a dinner from ${longDate(catalog.booking.earliest)} through ${longDate(catalog.booking.latest)}. Groceries arrive ${catalog.booking.deliveryDaysBeforeDinner} days before dinner, so there is time to replace anything missing.`;
