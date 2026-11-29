@@ -1,0 +1,8 @@
+.preview-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 18px;padding:8px max(3vw,16px);background:#2b3a33;color:#eef2ee;font:14px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.preview-bar nav{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;margin-left:auto}
+.preview-bar a{color:#eef2ee;text-decoration:underline;text-underline-offset:3px}
+.preview-bar a[aria-current="page"]{font-weight:700;text-decoration:none}
+.preview-bar button{font:inherit;color:#eef2ee;background:transparent;border:1px solid #6f8579;border-radius:3px;padding:3px 10px;cursor:pointer}
+.preview-bar button:hover{border-color:#eef2ee}
+.preview-login{flex-basis:100%;font-size:13px;color:#c6d3cb}
+@media(max-width:600px){.preview-bar nav{margin-left:0}}
