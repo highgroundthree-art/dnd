@@ -14,6 +14,26 @@ const longDate = iso => { const [y, m, d] = iso.split('-').map(Number); return n
 const fmtQty = q => { const whole = Math.floor(q), frac = q - whole; const f = { 0.25: '¼', 0.5: '½', 0.75: '¾' }[frac] || ''; return whole ? `${whole}${f}` : f || String(q); };
 
 let catalog = null;
+let unavailable = new Set();
+const dateHint = document.createElement('span');
+dateHint.className = 'date-hint';
+dateHint.setAttribute('aria-live', 'polite');
+date.closest('label').append(dateHint);
+
+function checkDate() {
+  const v = date.value;
+  let message = '';
+  if (v && catalog && (v < catalog.booking.earliest || v > catalog.booking.latest)) message = `Choose a date from ${longDate(catalog.booking.earliest)} through ${longDate(catalog.booking.latest)}.`;
+  else if (v && unavailable.has(v)) message = `${catalog?.business.chef.name || 'The chef'} is booked on ${longDate(v)}. Choose another date.`;
+  date.setCustomValidity(message);
+  dateHint.textContent = message || (v && catalog ? `Groceries would arrive ${longDate(addDaysIso(v, -catalog.booking.deliveryDaysBeforeDinner))}.` : '');
+  dateHint.classList.toggle('is-error', Boolean(message));
+}
+const addDaysIso = (iso, n) => { const [y, m, d] = iso.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10); };
+
+function loadAvailability() {
+  return fetch('/api/availability').then(r => r.json()).then(a => { unavailable = new Set(a.unavailable); checkDate(); }).catch(() => {});
+}
 
 function card(menu, index) {
   const chef = catalog.business.chef.name;
@@ -85,9 +105,11 @@ fetch('/api/menus').then(r => { if (!r.ok) throw new Error(); return r.json(); }
   date.min = catalog.booking.earliest; date.max = catalog.booking.latest;
   document.querySelector('#timing-note').textContent = `Book a dinner from ${longDate(catalog.booking.earliest)} through ${longDate(catalog.booking.latest)}. Groceries arrive ${catalog.booking.deliveryDaysBeforeDinner} days before dinner, so there is time to replace anything missing.`;
   update();
+  loadAvailability();
 }).catch(() => { cards.textContent = 'Menus could not be loaded. Refresh the page to try again.'; });
 
 select.addEventListener('change', update);
+date.addEventListener('change', checkDate);
 guests.addEventListener('input', update);
 
 form.addEventListener('submit', async event => {
@@ -103,7 +125,7 @@ form.addEventListener('submit', async event => {
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || 'Your request was not sent. Check the form and try again.');
     status.textContent = `Request sent. Your reference is ${result.id}. Watch your email for confirmation of your date; nothing is booked yet.`;
-    status.classList.add('success'); form.reset(); update();
-  } catch (error) { status.textContent = error.message; status.classList.add('error'); }
+    status.classList.add('success'); form.reset(); update(); checkDate();
+  } catch (error) { status.textContent = error.message; status.classList.add('error'); loadAvailability(); }
   finally { submit.disabled = false; }
 });

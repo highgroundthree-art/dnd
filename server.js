@@ -6,13 +6,14 @@ import { DatabaseSync } from 'node:sqlite';
 import { createMailer, requestEmails, emailConfig } from './mailer.js';
 import { findMenu, menuName, guestLimits, quote, checkDinnerDate, publicCatalog, todayIn } from './booking.js';
 import { bookingSettings } from './config/business.js';
+import { setupCalendar, dateConflict, availability, addBlock, removeBlock, calendarRange, calendarFeed } from './calendar.js';
 const emailConfigSummary = () => emailConfig();
 
 
 const publicRoot = resolve('public');
 const mime = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml' };
 
-export async function createApp({ databasePath = 'data/dnd.sqlite', adminToken = process.env.ADMIN_TOKEN, mailer = createMailer(), settings = bookingSettings(), today = () => todayIn() } = {}) {
+export async function createApp({ databasePath = 'data/dnd.sqlite', adminToken = process.env.ADMIN_TOKEN, mailer = createMailer(), settings = bookingSettings(), today = () => todayIn(), feedToken = process.env.CALENDAR_FEED_TOKEN, siteUrl = (process.env.SITE_URL || '').replace(/\/+$/, '') } = {}) {
   await mkdir(resolve(databasePath, '..'), { recursive: true });
   const db = new DatabaseSync(databasePath);
   db.exec(`CREATE TABLE IF NOT EXISTS requests (
@@ -27,6 +28,7 @@ export async function createApp({ databasePath = 'data/dnd.sqlite', adminToken =
   const added = { admin_notes: "TEXT NOT NULL DEFAULT ''", quote_amount: 'REAL', confirmed_time: "TEXT NOT NULL DEFAULT ''", updated_at: 'TEXT',
     grocery_delivery_date: "TEXT NOT NULL DEFAULT ''", equipment_confirmed: "TEXT NOT NULL DEFAULT ''", estimate_json: "TEXT NOT NULL DEFAULT ''" };
   for (const [column, type] of Object.entries(added)) if (!existing.has(column)) db.exec(`ALTER TABLE requests ADD COLUMN ${column} ${type}`);
+  setupCalendar(db);
   const statuses = ['new', 'contacted', 'quoted', 'confirmed', 'closed'];
   const withMenu = row => row && { ...row, menu_name: menuName(row.menu_id) };
 
@@ -34,12 +36,17 @@ export async function createApp({ databasePath = 'data/dnd.sqlite', adminToken =
     res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
     res.end(JSON.stringify(body));
   };
-  const authorized = req => {
-    if (!adminToken) return false;
-    const given = req.headers.authorization?.replace(/^Bearer /, '') || '';
-    const a = Buffer.from(given);
-    const b = Buffer.from(adminToken);
+  const sameSecret = (given, secret) => {
+    if (!secret) return false;
+    const a = Buffer.from(given || ''), b = Buffer.from(secret);
     return a.length === b.length && timingSafeEqual(a, b);
+  };
+  const authorized = req => sameSecret(req.headers.authorization?.replace(/^Bearer /, '') || '', adminToken);
+  // Returns true if the request may continue; otherwise sends the error.
+  const requireAdmin = (req, res) => {
+    if (!adminToken) { send(res, 503, { error: 'Admin access is not configured.' }); return false; }
+    if (!authorized(req)) { send(res, 401, { error: 'Unauthorized.' }); return false; }
+    return true;
   };
   const body = async req => {
     let raw = '';
@@ -63,6 +70,29 @@ export async function createApp({ databasePath = 'data/dnd.sqlite', adminToken =
         if (!Number.isInteger(guests) || guests < limits.min || guests > limits.max) return send(res, 400, { error: `${menu.name} is for ${limits.min} to ${limits.max} guests.` });
         return send(res, 200, { quote: quote(menu, guests) });
       }
+      if (url.pathname === '/api/availability' && req.method === 'GET') return send(res, 200, availability(db, settings, today()));
+      if (url.pathname === '/calendar.ics' && req.method === 'GET') {
+        if (!feedToken || !sameSecret(url.searchParams.get('key') || '', feedToken)) return send(res, 404, { error: 'Not found.' });
+        res.writeHead(200, { 'Content-Type': 'text/calendar; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+        return res.end(calendarFeed(db, { siteUrl }));
+      }
+      if (url.pathname === '/api/admin/calendar' && req.method === 'GET') {
+        if (!requireAdmin(req, res)) return;
+        const from = url.searchParams.get('from') || today(), to = url.searchParams.get('to') || from;
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) return send(res, 400, { error: 'Use dates like 2026-12-01.' });
+        return send(res, 200, { ...calendarRange(db, from, to), settings: { maxDinnersPerDay: settings.maxDinnersPerDay }, feedConfigured: Boolean(feedToken) });
+      }
+      if (url.pathname === '/api/admin/blocks' && req.method === 'POST') {
+        if (!requireAdmin(req, res)) return;
+        const result = addBlock(db, await body(req));
+        if (result.error) return send(res, result.clashes ? 409 : 400, { error: result.error });
+        return send(res, 201, { block: result.block });
+      }
+      const blockMatch = url.pathname.match(/^\/api\/admin\/blocks\/([a-f0-9-]{36})$/);
+      if (blockMatch && req.method === 'DELETE') {
+        if (!requireAdmin(req, res)) return;
+        return removeBlock(db, blockMatch[1]) ? send(res, 200, { removed: blockMatch[1] }) : send(res, 404, { error: 'Block not found.' });
+      }
       if (url.pathname === '/api/health' && req.method === 'GET') return send(res, 200, { status: 'ok' });
       if (url.pathname === '/api/requests' && req.method === 'POST') {
         if (!req.headers['content-type']?.startsWith('application/json')) return send(res, 415, { error: 'Send the form as JSON.' });
@@ -81,6 +111,8 @@ export async function createApp({ databasePath = 'data/dnd.sqlite', adminToken =
         if (!Number.isInteger(guestCount) || guestCount < limits.min || guestCount > limits.max) return send(res, 400, { error: `${menu.name} is for ${limits.min} to ${limits.max} guests.` });
         const dateCheck = checkDinnerDate(eventDate, settings, today());
         if (!dateCheck.ok) return send(res, 400, { error: dateCheck.error });
+        const taken = dateConflict(db, eventDate, settings);
+        if (taken) return send(res, 409, { error: `${taken.message} Choose another date.` });
         if (!/^\d{5}(?:-\d{4})?$/.test(postalCode)) return send(res, 400, { error: 'Enter the 5-digit ZIP code where the dinner will be.' });
         const confirmed = Array.isArray(data.equipment) ? data.equipment.filter(e => typeof e === 'string') : [];
         const missing = menu.requires.filter(r => !confirmed.includes(r));
@@ -96,14 +128,12 @@ export async function createApp({ databasePath = 'data/dnd.sqlite', adminToken =
         return send(res, 201, { id, status: 'new', groceryDelivery: dateCheck.groceryDelivery, estimate, message: 'Your request was received. Your date is not confirmed until the chef confirms it.' });
       }
       if (url.pathname === '/api/admin/requests' && req.method === 'GET') {
-        if (!adminToken) return send(res, 503, { error: 'Admin access is not configured.' });
-        if (!authorized(req)) return send(res, 401, { error: 'Unauthorized.' });
+        if (!requireAdmin(req, res)) return;
         return send(res, 200, { statuses, requests: db.prepare('SELECT * FROM requests ORDER BY created_at DESC LIMIT 200').all().map(withMenu) });
       }
       const match = url.pathname.match(/^\/api\/admin\/requests\/([a-f0-9-]{36})$/);
       if (match && req.method === 'PATCH') {
-        if (!adminToken) return send(res, 503, { error: 'Admin access is not configured.' });
-        if (!authorized(req)) return send(res, 401, { error: 'Unauthorized.' });
+        if (!requireAdmin(req, res)) return;
         const data = await body(req);
         const changes = {};
         if ('status' in data) {
@@ -123,6 +153,13 @@ export async function createApp({ databasePath = 'data/dnd.sqlite', adminToken =
         if ('confirmedTime' in data) {
           if (data.confirmedTime !== '' && !/^([01]\d|2[0-3]):[0-5]\d$/.test(data.confirmedTime)) return send(res, 400, { error: 'Use a time like 18:30.' });
           changes.confirmed_time = data.confirmedTime;
+        }
+        if (changes.status === 'confirmed') {
+          const current = db.prepare('SELECT status, event_date FROM requests WHERE id=?').get(match[1]);
+          if (current && current.status !== 'confirmed') {
+            const taken = dateConflict(db, current.event_date, settings, { excludeId: match[1] });
+            if (taken) return send(res, 409, { error: `Can't confirm: ${taken.message} Unblock the date or close the other dinner first.` });
+          }
         }
         const columns = Object.keys(changes);
         if (!columns.length) return send(res, 400, { error: 'Nothing to update.' });

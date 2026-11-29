@@ -25,12 +25,16 @@
     <header class="topbar">
       <a class="mark" href="/" aria-label="Date Night Dinners website">D<span>·</span>N<span>·</span>D</a>
       <h1 class="topbar-title">Request desk</h1>
+      <nav class="views" aria-label="Desk views">
+        <button type="button" class="view-tab" data-view="requests" aria-pressed="true">Requests</button>
+        <button type="button" class="view-tab" data-view="calendar" aria-pressed="false">Calendar</button>
+      </nav>
       <p class="topbar-count" id="count"></p>
       <button class="btn btn-quiet" id="refresh" type="button">Refresh</button>
       <button class="btn btn-quiet" id="lock-desk" type="button">Lock desk</button>
     </header>
 
-    <div class="toolbar">
+    <div class="toolbar" id="requests-toolbar">
       <div class="filters" id="filters" role="group" aria-label="Show requests by status"></div>
       <div class="tools">
         <label class="visually-hidden" for="search">Search requests</label>
@@ -43,7 +47,7 @@
       </div>
     </div>
 
-    <main class="workspace">
+    <main class="workspace" id="requests-view">
       <section class="rail" aria-label="Requests">
         <ol class="tickets" id="tickets"></ol>
         <p class="empty" id="empty" hidden></p>
@@ -53,6 +57,37 @@
           <p>Choose a request to see the details and plan the dinner.</p>
         </div>
       </section>
+    </main>
+
+    <main class="calendar-view" id="calendar-view" hidden>
+      <section class="month" aria-labelledby="month-title">
+        <div class="month-head">
+          <button class="btn btn-quiet" type="button" id="prev-month" aria-label="Previous month">Previous</button>
+          <h2 id="month-title"></h2>
+          <button class="btn btn-quiet" type="button" id="next-month" aria-label="Next month">Next</button>
+        </div>
+        <ol class="weekdays" aria-hidden="true"><li>Sun</li><li>Mon</li><li>Tue</li><li>Wed</li><li>Thu</li><li>Fri</li><li>Sat</li></ol>
+        <ol class="days" id="days"></ol>
+        <p class="legend"><span class="key key-dinner">Confirmed dinner</span><span class="key key-pending">Request, not confirmed</span><span class="key key-groceries">Groceries arrive</span><span class="key key-blocked">Blocked</span></p>
+      </section>
+      <aside class="cal-side">
+        <form class="block-form" id="block-form">
+          <h3>Block time off</h3>
+          <p>Customers can't book dates you block. Choose a day in the calendar or enter dates.</p>
+          <div class="pair">
+            <div class="field"><label for="block-start">First day</label><input id="block-start" type="date" required></div>
+            <div class="field"><label for="block-end">Last day</label><input id="block-end" type="date"></div>
+          </div>
+          <div class="field"><label for="block-note">Note (only you see this)</label><input id="block-note" maxlength="200" placeholder="Family trip, other job…"></div>
+          <button class="btn btn-primary" type="submit">Block these dates</button>
+          <p class="save-state" id="block-status" role="status" aria-live="polite"></p>
+        </form>
+        <section class="block-list">
+          <h3>Blocked dates</h3>
+          <ul id="blocks"></ul>
+        </section>
+        <section class="feed-help" id="feed-help"></section>
+      </aside>
     </main>
   </div>
 

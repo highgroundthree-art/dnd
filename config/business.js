@@ -24,6 +24,9 @@ export const business = Object.freeze({
     // what goes on the chef's calendar; dinner is this many days later.
     deliveryDaysBeforeDinner: 2,
 
+    // How many dinners the chef takes on one day. Confirmed dinners count toward it.
+    maxDinnersPerDay: 1,
+
     // Guest limits apply to every menu unless a menu sets its own.
     minGuests: 2,
     maxGuests: 8
@@ -42,6 +45,7 @@ export function bookingSettings(env = process.env) {
     windowDays: num(env.BOOKING_WINDOW_DAYS, b.windowDays, 1, 730),
     minLeadDays: num(env.BOOKING_MIN_LEAD_DAYS, b.minLeadDays, 0, 60),
     deliveryDaysBeforeDinner: b.deliveryDaysBeforeDinner,
+    maxDinnersPerDay: num(env.MAX_DINNERS_PER_DAY, b.maxDinnersPerDay, 1, 10),
     minGuests: b.minGuests,
     maxGuests: b.maxGuests
   };

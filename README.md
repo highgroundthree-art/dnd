@@ -21,6 +21,13 @@ Run `npm test` for the API, admin desk and email tests.
 - `booking.js`: the single place prices, grocery lists and booking dates are calculated. The grocery delivery date is dinner date minus the delivery days, and is stored with each request for the chef's calendar.
 - `GET /api/menus` returns the public catalog; `GET /api/quote?menu=steakhouse&guests=4` returns a price.
 
+## Chef calendar
+
+- The chef blocks out unavailable dates in the request desk's **Calendar** view. Customers can't request blocked or fully booked dates, and the request form says so as soon as a date is picked.
+- Only **confirmed** dinners hold a date (`maxDinnersPerDay`, default 1). Confirming a request that clashes with a block or another confirmed dinner is refused, and so is blocking a date that has a confirmed dinner.
+- Each confirmed dinner puts two events on the chef's own calendar through a subscription feed at `/calendar.ics?key=CALENDAR_FEED_TOKEN`: **Groceries arrive** on the delivery date (the calendar trigger) and the **dinner** itself, timed from the confirmed arrival time and the menu's cooking hours.
+- `GET /api/availability` lists unavailable dates in the booking window, with no customer details.
+
 ## Email alerts
 
 When a request comes in, the server emails an alert to `OWNER_EMAIL` with every detail of the request and a link to the request desk. Replying to the alert replies to the customer. A confirmation for the customer is also prepared; with `CUSTOMER_EMAILS=test` (the default) it goes to `OWNER_EMAIL` instead, with the customer's address in the subject, so nothing reaches customers while testing.

@@ -28,3 +28,7 @@
 .equipment{background:#f1e2d2;padding:12px 14px}
 @media(max-width:1050px){.menus .menu-grid{grid-template-columns:1fr}}
 @media(max-width:560px){.menus .menu-card{padding:26px 20px}.courses li{grid-template-columns:1fr}.course-name{grid-row:auto}.grocery ul{columns:1}}
+.date-hint{font-weight:400;font-size:14px;line-height:1.4;color:#535850;min-height:0}
+.date-hint.is-error{color:#9b3d31;font-weight:700}
+[hidden]{display:none!important}
+.form-row{align-items:start}

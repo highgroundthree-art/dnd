@@ -49,6 +49,7 @@ async function load() {
 function lock(message = '') {
   state.token = ''; state.requests = []; state.selectedId = null; state.draft = null;
   $('#desk').hidden = true; $('#lock').hidden = false;
+  if (typeof showView === 'function') showView('requests');
   $('#lock-status').textContent = message;
   $('#token').focus();
 }
@@ -222,3 +223,94 @@ $('#refresh').addEventListener('click', async () => {
 });
 $('#lock-desk').addEventListener('click', () => { if (!isDirty() || window.confirm('Lock the desk and discard unsaved changes?')) lock(); });
 window.addEventListener('beforeunload', event => { if (isDirty()) event.preventDefault(); });
+
+// ----- Calendar view -----
+const cal = { month: null, data: { blocks: [], requests: [] }, feedConfigured: false };
+const isoToday = () => today();
+const monthStart = ym => `${ym}-01`;
+const shiftMonth = (ym, n) => { const [y, m] = ym.split('-').map(Number); const d = new Date(Date.UTC(y, m - 1 + n, 1)); return d.toISOString().slice(0, 7); };
+const daysIn = ym => { const [y, m] = ym.split('-').map(Number); return new Date(Date.UTC(y, m, 0)).getUTCDate(); };
+const plusDays = (iso, n) => { const [y, m, d] = iso.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10); };
+const shortRange = (a, b) => a === b ? fmt(a, { month: 'short', day: 'numeric' }) : `${fmt(a, { month: 'short', day: 'numeric' })} to ${fmt(b, { month: 'short', day: 'numeric' })}`;
+
+function showView(view) {
+  document.querySelectorAll('.view-tab').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.view === view)));
+  $('#requests-view').hidden = view !== 'requests';
+  $('#requests-toolbar').hidden = view !== 'requests';
+  $('#calendar-view').hidden = view !== 'calendar';
+  if (view === 'calendar') {
+    if (cal.month) { loadCalendar(); return; }
+    // Open on the month of the first bookable date, so the chef sees what's coming.
+    fetch('/api/availability').then(r => r.json()).then(a => a.earliest.slice(0, 7)).catch(() => isoToday().slice(0, 7))
+      .then(month => { cal.month = month; loadCalendar(); });
+  }
+}
+
+async function loadCalendar() {
+  const first = monthStart(cal.month);
+  const from = plusDays(first, -7), to = plusDays(first, daysIn(cal.month) + 7);
+  try {
+    const data = await api(`/api/admin/calendar?from=${from}&to=${to}`);
+    cal.data = data; cal.feedConfigured = data.feedConfigured;
+    renderCalendar();
+  } catch (error) { if (error.message !== 'Unauthorized') toast(error.message); }
+}
+
+function renderCalendar() {
+  const ym = cal.month, first = monthStart(ym);
+  $('#month-title').textContent = fmt(first, { month: 'long', year: 'numeric' });
+  const lead = parseDay(first).getDay();
+  const t = isoToday();
+  const cells = [];
+  for (let i = 0; i < lead; i++) cells.push(el('li', { class: 'day is-filler', 'aria-hidden': 'true' }));
+  for (let n = 1; n <= daysIn(ym); n++) {
+    const iso = `${ym}-${String(n).padStart(2, '0')}`;
+    const block = cal.data.blocks.find(b => b.start_date <= iso && b.end_date >= iso);
+    const dinners = cal.data.requests.filter(r => r.event_date === iso);
+    const groceries = cal.data.requests.filter(r => r.grocery_delivery_date === iso && r.status === 'confirmed');
+    const items = [
+      ...dinners.map(r => el('li', {}, el('button', { type: 'button', class: `cal-item ${r.status === 'confirmed' ? 'is-dinner' : 'is-pending'}`, dataset: { status: r.status }, onclick: () => { showView('requests'); select(r.id); } },
+        `${r.status === 'confirmed' && r.confirmed_time ? `${clock(r.confirmed_time)} ` : ''}${r.name}`, el('span', { class: 'visually-hidden' }, r.status === 'confirmed' ? ', confirmed dinner' : `, request marked ${labels[r.status]}`)))),
+      ...groceries.map(r => el('li', { class: 'cal-item is-groceries' }, `Groceries: ${r.name.split(/\s+/)[0]}`))
+    ];
+    const label = `${fmt(iso, { weekday: 'long', month: 'long', day: 'numeric' })}${block ? ', blocked' : ''}`;
+    cells.push(el('li', { class: `day${block ? ' is-blocked' : ''}${iso === t ? ' is-today' : ''}${iso < t ? ' is-past' : ''}` },
+      el('button', { type: 'button', class: 'day-num', 'aria-label': `${label}. Block this day.`, onclick: () => { $('#block-start').value = iso; $('#block-end').value = iso; $('#block-note').focus(); } }, String(n)),
+      block ? el('span', { class: 'block-tag' }, block.note || 'Blocked') : null,
+      items.length ? el('ul', { class: 'cal-items' }, items) : null));
+  }
+  $('#days').replaceChildren(...cells);
+
+  const upcoming = cal.data.blocks.filter(b => b.end_date >= t);
+  $('#blocks').replaceChildren(...(upcoming.length ? upcoming.map(b => el('li', {},
+    el('span', {}, el('strong', {}, shortRange(b.start_date, b.end_date)), b.note ? ` ${b.note}` : ''),
+    el('button', { type: 'button', class: 'btn btn-quiet btn-small', onclick: async () => {
+      try { await api(`/api/admin/blocks/${b.id}`, { method: 'DELETE' }); toast(`Unblocked ${shortRange(b.start_date, b.end_date)}`); loadCalendar(); }
+      catch (error) { if (error.message !== 'Unauthorized') toast(error.message); }
+    } }, 'Unblock'))) : [el('li', { class: 'none' }, 'No dates blocked in this view.')]));
+
+  $('#feed-help').replaceChildren(
+    el('h3', {}, 'Bookings on your phone'),
+    cal.feedConfigured
+      ? el('p', {}, `Confirmed dinners and grocery deliveries appear in any calendar app that can subscribe by URL, such as Google Calendar. Subscribe to ${location.origin}/calendar.ics?key= followed by your calendar key (CALENDAR_FEED_TOKEN in the server settings).`)
+      : el('p', {}, 'To see bookings in Google Calendar or another calendar app, set CALENDAR_FEED_TOKEN in the server settings, then subscribe to /calendar.ics?key= followed by that value.'));
+}
+
+$('#block-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const statusLine = $('#block-status');
+  const startDate = $('#block-start').value, endDate = $('#block-end').value || startDate;
+  statusLine.className = 'save-state'; statusLine.textContent = 'Blocking…';
+  try {
+    await api('/api/admin/blocks', { method: 'POST', body: JSON.stringify({ startDate, endDate, note: $('#block-note').value }) });
+    statusLine.textContent = '';
+    event.target.reset();
+    toast(`Blocked ${shortRange(startDate, endDate)}`);
+    cal.month = startDate.slice(0, 7);
+    loadCalendar();
+  } catch (error) { if (error.message !== 'Unauthorized') { statusLine.textContent = error.message; statusLine.className = 'save-state is-error'; } }
+});
+$('#block-start').addEventListener('change', e => { if (!$('#block-end').value || $('#block-end').value < e.target.value) $('#block-end').value = e.target.value; });
+$('#prev-month').addEventListener('click', () => { cal.month = shiftMonth(cal.month, -1); loadCalendar(); });
+$('#next-month').addEventListener('click', () => { cal.month = shiftMonth(cal.month, 1); loadCalendar(); });
+document.querySelectorAll('.view-tab').forEach(b => b.addEventListener('click', () => showView(b.dataset.view)));
