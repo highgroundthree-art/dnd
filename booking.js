@@ -1,16 +1,24 @@
 // Pricing and booking-date rules. Everything that quotes a price or a date uses these,
 // so the website, the booking flow and the dinner guide always agree.
-import { menus, equipment, legacyMenuNames } from './config/menus.js';
-import { business, bookingSettings } from './config/business.js';
+import { menus as starterMenus, equipment, legacyMenuNames } from './config/menus.js';
+import { chefDefaults, bookingSettings } from './config/business.js';
+import { platform } from './config/platform.js';
 
 const cents = n => Math.round(n * 100) / 100;
 const roundTo5 = n => Math.round(n / 5) * 5;
 
-export const findMenu = id => menus.find(m => m.id === id);
-export const menuName = id => findMenu(id)?.name || legacyMenuNames[id] || id;
+// A chef's menu by its id. Menus live with each chef (see chefs.js).
+export const findMenu = (chef, id) => chef?.menus?.find(m => m.id === id);
+export const menuName = (chef, id) => findMenu(chef, id)?.name || starterMenus.find(m => m.id === id)?.name || legacyMenuNames[id] || id;
+// The sample menus every new chef starts with.
+export const starterMenu = id => starterMenus.find(m => m.id === id);
 
+// Guest limits for a menu: the menu's own, inside the chef's, inside the platform's.
 export function guestLimits(menu, settings = bookingSettings()) {
-  return { min: menu.minGuests ?? settings.minGuests, max: menu.maxGuests ?? settings.maxGuests };
+  const cap = platform.limits.dinner;
+  const min = Math.max(cap.minGuests, menu.minGuests ?? settings.minGuests);
+  const max = Math.min(cap.maxGuests, menu.maxGuests ?? settings.maxGuests);
+  return { min, max: Math.max(min, max) };
 }
 
 // What the customer pays and roughly what groceries will cost.
@@ -51,7 +59,7 @@ export function groceryList(menu, guests) {
 
 // ----- Dates (all as YYYY-MM-DD strings in the business time zone) -----
 
-export const todayIn = (timeZone = business.timeZone, now = new Date()) =>
+export const todayIn = (timeZone = chefDefaults.timeZone, now = new Date()) =>
   new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
 
 export function addDays(iso, days) {
@@ -78,22 +86,22 @@ export function checkDinnerDate(dinnerDate, settings = bookingSettings(), today 
   return { ok: true, groceryDelivery: groceryDeliveryDate(dinnerDate, settings) };
 }
 
-// What the public website needs: menus without internal cost notes, plus booking rules.
-export function publicCatalog(settings = bookingSettings(), today = todayIn()) {
+// What a chef's public booking page needs: menus without internal notes, plus booking rules.
+export function publicCatalog(chef, today = todayIn(chef.timeZone)) {
+  const settings = chef.settings;
   return {
-    business: { name: business.name, chef: { name: business.chef.name, intro: business.chef.intro } },
+    chef: { slug: chef.slug, name: chef.name, intro: chef.intro },
+    branding: chef.branding,
+    services: Object.fromEntries(Object.entries(chef.services).filter(([, on]) => on).map(([k]) => [k, platform.services[k].label])),
     booking: { ...bookingWindow(settings, today), windowDays: settings.windowDays, deliveryDaysBeforeDinner: settings.deliveryDaysBeforeDinner },
-    menus: menus.map(m => {
-      const limits = guestLimits(m, settings);
-      return {
-        id: m.id, name: m.name, cuisine: m.cuisine, tagline: m.tagline, courses: m.courses,
-        contains: m.contains, mayContain: m.mayContain || [], mayContainNote: m.mayContainNote || '',
-        guests: limits,
-        requires: m.requires.map(id => ({ id, ...equipment[id] })),
-        quoteForTwo: quote(m, 2),
-        groceryListForTwo: groceryList(m, 2),
-        chefBrings: m.ingredients.filter(i => i.suppliedBy === 'chef').map(i => ({ item: i.item, note: i.note }))
-      };
-    })
+    menus: (chef.services.dinner ? chef.menus : []).map(m => ({
+      id: m.id, name: m.name, cuisine: m.cuisine, tagline: m.tagline, courses: m.courses,
+      contains: m.contains, mayContain: m.mayContain || [], mayContainNote: m.mayContainNote || '',
+      guests: guestLimits(m, settings),
+      requires: (m.requires || []).map(id => ({ id, ...equipment[id] })),
+      quoteForTwo: quote(m, 2),
+      groceryListForTwo: groceryList(m, 2),
+      chefBrings: m.ingredients.filter(i => i.suppliedBy === 'chef').map(i => ({ item: i.item, note: i.note }))
+    }))
   };
 }

@@ -1,15 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { createApp } from '../server.js';
 import { menus } from '../config/menus.js';
 import { bookingSettings } from '../config/business.js';
-import { quote, groceryList, findMenu, bookingWindow, checkDinnerDate, groceryDeliveryDate, publicCatalog, addDays } from '../booking.js';
+import { quote, groceryList, starterMenu, bookingWindow, checkDinnerDate, groceryDeliveryDate, publicCatalog, addDays } from '../booking.js';
+import { withApp, LISA, TODAY } from './helpers.js';
 
+const findMenu = starterMenu;
 const settings = bookingSettings({});
-const TODAY = '2026-11-29';
 
 test('every menu is complete and internally consistent', () => {
   assert.equal(menus.length, 4);
@@ -65,8 +62,10 @@ test('the booking window follows the owner settings', () => {
 });
 
 test('the public catalog shows prices and lists but not internal notes', () => {
-  const cat = publicCatalog(settings, TODAY);
-  assert.equal(cat.business.chef.name, 'Lisa');
+  const chef = { slug: 'lisa', name: 'Lisa', intro: '', timeZone: 'America/Phoenix', settings, services: { dinner: true }, branding: {}, menus };
+  const cat = publicCatalog(chef, TODAY);
+  assert.equal(cat.chef.name, 'Lisa');
+  assert.deepEqual(cat.services, { dinner: 'Date-night dinner' });
   assert.equal(cat.booking.earliest, '2026-12-04');
   const steak = cat.menus.find(m => m.id === 'steakhouse');
   assert.match(steak.requires[0].label, /gas grill or pellet grill/);
@@ -75,28 +74,19 @@ test('the public catalog shows prices and lists but not internal notes', () => {
   assert.ok(!('pricing' in steak));
 });
 
-async function withServer(fn) {
-  const dir = await mkdtemp(join(tmpdir(), 'dnd-book-'));
-  const quiet = { config: { ownerEmail: '', customerEmails: 'off' }, async send() {} };
-  const server = await createApp({ databasePath: join(dir, 'b.sqlite'), adminToken: 'test-secret-long-enough', mailer: quiet, settings, today: () => TODAY });
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  try { await fn(`http://127.0.0.1:${server.address().port}`); }
-  finally { await new Promise(resolve => server.close(resolve)); await rm(dir, { recursive: true, force: true }); }
-}
 const base = { name: 'Lee Park', email: 'lee@example.com', phone: '480-555-0199', eventDate: '2026-12-12', guestCount: 2, postalCode: '85201' };
-const post = (url, body) => fetch(`${url}/api/requests`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
 test('the steak dinner needs a confirmed grill', async () => {
-  await withServer(async url => {
-    const without = await post(url, { ...base, menuId: 'steakhouse' });
+  await withApp(async app => {
+    const without = await app.request({ ...base, menuId: 'steakhouse' });
     assert.equal(without.status, 400);
     assert.match((await without.json()).error, /grill/);
-    const withGrill = await post(url, { ...base, menuId: 'steakhouse', equipment: ['grill'] });
+    const withGrill = await app.request({ ...base, menuId: 'steakhouse', equipment: ['grill'] });
     assert.equal(withGrill.status, 201);
     const body = await withGrill.json();
     assert.equal(body.groceryDelivery, '2026-12-10');
     assert.equal(body.estimate.dueToBusiness, 202);
-    const { requests } = await (await fetch(`${url}/api/admin/requests`, { headers: { Authorization: 'Bearer test-secret-long-enough' } })).json();
+    const { requests } = await (await app.desk('requests')).json();
     assert.equal(requests[0].grocery_delivery_date, '2026-12-10');
     assert.equal(requests[0].equipment_confirmed, 'grill');
     assert.equal(requests[0].menu_name, 'Steakhouse at Home');
@@ -104,23 +94,22 @@ test('the steak dinner needs a confirmed grill', async () => {
 });
 
 test('requests outside the rules get a clear reason', async () => {
-  await withServer(async url => {
-    const reason = async body => (await (await post(url, body)).json()).error;
-    assert.match(await reason({ ...base, menuId: 'amalfi-coast', eventDate: '2026-12-01' }), /soonest available dinner date is 2026-12-04/);
-    assert.match(await reason({ ...base, menuId: 'amalfi-coast', eventDate: '2027-02-01' }), /up to 30 days ahead/);
-    assert.match(await reason({ ...base, menuId: 'amalfi-coast', guestCount: 12 }), /2 to 8 guests/);
-    assert.match(await reason({ ...base, menuId: 'signature' }), /Choose a dinner/);
-    assert.match(await reason({ ...base, menuId: 'amalfi-coast', postalCode: '852' }), /ZIP/);
-    const menusRes = await (await fetch(`${url}/api/menus`)).json();
-    assert.equal(menusRes.menus.length, 4);
+  await withApp(async app => {
+    const reason = async over => (await (await app.request({ ...base, menuId: 'amalfi-coast', ...over })).json()).error;
+    assert.match(await reason({ eventDate: '2026-12-01' }), /soonest available dinner date is 2026-12-04/);
+    assert.match(await reason({ eventDate: '2027-02-01' }), /up to 30 days ahead/);
+    assert.match(await reason({ guestCount: 12 }), /2 to 8 guests/);
+    assert.match(await reason({ menuId: 'signature' }), /Choose a dinner/);
+    assert.match(await reason({ postalCode: '852' }), /ZIP/);
+    assert.equal((await (await app.pub('menus')).json()).menus.length, 4);
   });
 });
 
 test('the quote endpoint prices any guest count within limits', async () => {
-  await withServer(async url => {
-    const four = await (await fetch(`${url}/api/quote?menu=steakhouse&guests=4`)).json();
+  await withApp(async app => {
+    const four = await (await app.pub('quote?menu=steakhouse&guests=4')).json();
     assert.equal(four.quote.chefFee, 345);
-    assert.equal((await fetch(`${url}/api/quote?menu=steakhouse&guests=9`)).status, 400);
-    assert.equal((await fetch(`${url}/api/quote?menu=nope`)).status, 404);
+    assert.equal((await app.pub('quote?menu=steakhouse&guests=9')).status, 400);
+    assert.equal((await app.pub('quote?menu=nope')).status, 404);
   });
 });

@@ -1,12 +1,12 @@
-import { business } from './config/business.js';
-
 // Outgoing email for DND. No third-party packages: providers are called over HTTPS with fetch.
 //
 // EMAIL_TRANSPORT  log (default) | resend | postmark
 // EMAIL_FROM       sender, e.g. "Date Night Dinners <hello@example.com>" (required for resend/postmark)
 // EMAIL_API_KEY    provider API key (required for resend/postmark)
-// OWNER_EMAIL      where new-request alerts go
-// CUSTOMER_EMAILS  test (default): customer confirmations are sent to OWNER_EMAIL instead, marked as a test
+// EMAIL_TEST_INBOX while testing: every email (alerts and customer copies) goes here instead.
+//                  (OWNER_EMAIL is accepted as the old name.) Leave empty in production:
+//                  alerts then go to each chef's own email.
+// CUSTOMER_EMAILS  test (default): customer confirmations go to the test inbox (or the chef), marked as a test
 //                  on: customer confirmations go to the customer
 //                  off: no customer confirmations
 // SITE_URL         public address of the site, used for the request desk link (default http://localhost:3000)
@@ -37,7 +37,7 @@ export function emailConfig(env = process.env) {
     transport,
     from: env.EMAIL_FROM || '',
     apiKey: env.EMAIL_API_KEY || '',
-    ownerEmail: env.OWNER_EMAIL || '',
+    testInbox: env.EMAIL_TEST_INBOX || env.OWNER_EMAIL || '',
     customerEmails: ['test', 'on', 'off'].includes(customerEmails) ? customerEmails : 'test',
     siteUrl: (env.SITE_URL || 'http://localhost:3000').replace(/\/+$/, '')
   };
@@ -45,7 +45,6 @@ export function emailConfig(env = process.env) {
   if (transport !== 'log' && !providers[transport]) problems.push(`EMAIL_TRANSPORT "${transport}" is not supported; use log, resend or postmark.`);
   if (providers[transport] && !config.apiKey) problems.push('EMAIL_API_KEY is required to send real email.');
   if (providers[transport] && !config.from) problems.push('EMAIL_FROM is required to send real email.');
-  if (!config.ownerEmail) problems.push('OWNER_EMAIL is not set, so new-request alerts have nowhere to go.');
   config.problems = problems;
   return config;
 }
@@ -119,8 +118,8 @@ export function ownerAlert(request, { siteUrl }) {
 const estimateOf = request => { try { return request.estimate_json ? JSON.parse(request.estimate_json) : null; } catch { return null; } };
 const money = r => r.low === r.high ? `$${r.low}` : `$${r.low}–$${r.high}`;
 
-export function customerConfirmation(request) {
-  const chef = business.chef.name;
+export function customerConfirmation(request, chefInfo) {
+  const chef = chefInfo.name;
   const estimate = estimateOf(request);
   const rows = [
     ['Dinner', request.menu_name], ['Date', longDate(request.event_date)], ['Guests', String(request.guest_count)],
@@ -128,25 +127,23 @@ export function customerConfirmation(request) {
     ['Reference', request.id]
   ];
   const delivery = request.grocery_delivery_date
-    ? ` Once she confirms, you will get your grocery list, timed to arrive ${longDate(request.grocery_delivery_date)}.`
-    : ' Once she confirms, you will get your grocery list.';
+    ? ` Once it is confirmed, you will get your grocery list, timed to arrive ${longDate(request.grocery_delivery_date)}.`
+    : ' Once it is confirmed, you will get your grocery list.';
   return {
     subject: `Your ${request.menu_name} dinner request`,
     ...render(`Thanks, ${request.name.split(/\s+/)[0]}.`, rows, [
-      { before: true, text: `${chef} is checking her calendar for ${longDate(request.event_date)}.${delivery}` },
+      { before: true, text: `${chef} is checking the calendar for ${longDate(request.event_date)}.${delivery}` },
       { text: 'Nothing is charged or booked yet. If anything changes, reply to this email.' }
     ])
   };
 }
 
 // Builds the emails for a new request and decides who receives each one.
-export function requestEmails(request, config) {
-  const messages = [];
-  if (config.ownerEmail) messages.push({ ...ownerAlert(request, config), to: config.ownerEmail });
-  if (config.customerEmails === 'on') messages.push({ ...customerConfirmation(request), to: request.email, replyTo: config.ownerEmail || undefined });
-  if (config.customerEmails === 'test' && config.ownerEmail) {
-    const c = customerConfirmation(request);
-    messages.push({ ...c, to: config.ownerEmail, subject: `[Test copy for ${request.email}] ${c.subject}` });
-  }
+export function requestEmails(request, config, chef) {
+  const alertTo = config.testInbox || chef.email;
+  const messages = [{ ...ownerAlert(request, config), to: alertTo }];
+  const c = customerConfirmation(request, chef);
+  if (config.customerEmails === 'on' && !config.testInbox) messages.push({ ...c, to: request.email, replyTo: chef.email });
+  else if (config.customerEmails !== 'off') messages.push({ ...c, to: alertTo, subject: `[Test copy for ${request.email}] ${c.subject}` });
   return messages;
 }

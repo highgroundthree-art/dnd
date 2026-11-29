@@ -246,3 +246,5 @@ button.cal-item { cursor: pointer; }
   .weekdays li { padding: 0 2px 4px; font-size: 11px; text-align: center; }
 }
 .cal-item { position: relative; }
+.feed-url { font-size: 13px; margin: 0 0 10px; }
+a.btn { text-decoration: none; color: var(--ink); display: inline-flex; align-items: center; }

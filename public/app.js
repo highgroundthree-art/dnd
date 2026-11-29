@@ -1,3 +1,5 @@
+const slug = (location.pathname.match(/^\/c\/([a-z0-9-]+)/) || [])[1] || '';
+const api = `/api/c/${slug}`;
 const cards = document.querySelector('#menu-cards');
 const form = document.querySelector('#request-form');
 const select = form.querySelector('select[name="menuId"]');
@@ -24,7 +26,7 @@ function checkDate() {
   const v = date.value;
   let message = '';
   if (v && catalog && (v < catalog.booking.earliest || v > catalog.booking.latest)) message = `Choose a date from ${longDate(catalog.booking.earliest)} through ${longDate(catalog.booking.latest)}.`;
-  else if (v && unavailable.has(v)) message = `${catalog?.business.chef.name || 'The chef'} is booked on ${longDate(v)}. Choose another date.`;
+  else if (v && unavailable.has(v)) message = `${catalog?.chef.name || 'The chef'} is booked on ${longDate(v)}. Choose another date.`;
   date.setCustomValidity(message);
   dateHint.textContent = message || (v && catalog ? `Groceries would arrive ${longDate(addDaysIso(v, -catalog.booking.deliveryDaysBeforeDinner))}.` : '');
   dateHint.classList.toggle('is-error', Boolean(message));
@@ -32,11 +34,11 @@ function checkDate() {
 const addDaysIso = (iso, n) => { const [y, m, d] = iso.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10); };
 
 function loadAvailability() {
-  return fetch('/api/availability').then(r => r.json()).then(a => { unavailable = new Set(a.unavailable); checkDate(); }).catch(() => {});
+  return fetch(`${api}/availability`).then(r => r.json()).then(a => { unavailable = new Set(a.unavailable); checkDate(); }).catch(() => {});
 }
 
 function card(menu, index) {
-  const chef = catalog.business.chef.name;
+  const chef = catalog.chef.name;
   const q = menu.quoteForTwo;
   const article = el('article', 'menu-card');
   article.id = `menu-${menu.id}`;
@@ -91,16 +93,18 @@ function update() {
   }
   estimate.hidden = false;
   const ticket = ++quoteTicket;
-  fetch(`/api/quote?menu=${encodeURIComponent(menu.id)}&guests=${count}`).then(r => r.json()).then(({ quote: q, error }) => {
+  fetch(`${api}/quote?menu=${encodeURIComponent(menu.id)}&guests=${count}`).then(r => r.json()).then(({ quote: q, error }) => {
     if (ticket !== quoteTicket) return;
     estimate.textContent = q ? `Estimated total for ${count}: ${range(q.totalEstimate)}, groceries included. About ${range(q.perPersonEstimate)} per person.` : error;
   }).catch(() => { if (ticket === quoteTicket) estimate.hidden = true; });
 }
 let quoteTicket = 0;
 
-fetch('/api/menus').then(r => { if (!r.ok) throw new Error(); return r.json(); }).then(data => {
+fetch(`${api}/menus`).then(r => { if (!r.ok) throw new Error(); return r.json(); }).then(data => {
   catalog = data;
   cards.replaceChildren(...catalog.menus.map(card));
+  document.title = `${catalog.chef.name} | Date Night Dinners`;
+  if (catalog.branding?.accent && /^#[0-9a-f]{6}$/i.test(catalog.branding.accent)) document.documentElement.style.setProperty('--accent', catalog.branding.accent);
   for (const m of catalog.menus) { const o = el('option', '', m.name); o.value = m.id; select.append(o); }
   date.min = catalog.booking.earliest; date.max = catalog.booking.latest;
   document.querySelector('#timing-note').textContent = `Book a dinner from ${longDate(catalog.booking.earliest)} through ${longDate(catalog.booking.latest)}. Groceries arrive ${catalog.booking.deliveryDaysBeforeDinner} days before dinner, so there is time to replace anything missing.`;
@@ -121,7 +125,7 @@ form.addEventListener('submit', async event => {
   data.equipment = data.grill ? ['grill'] : [];
   delete data.grill;
   try {
-    const response = await fetch('/api/requests', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+    const response = await fetch(`${api}/requests`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || 'Your request was not sent. Check the form and try again.');
     status.textContent = `Request sent. Your reference is ${result.id}. Watch your email for confirmation of your date; nothing is booked yet.`;

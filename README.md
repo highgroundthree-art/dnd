@@ -1,47 +1,53 @@
-# Date Night Dinners
+# DND platform
 
-An initial full-stack website for private-chef dinner requests. The public site explains the service and takes requests. An authenticated request desk tracks follow-up status. Grocery orders and payments are handled outside this initial release.
+A subscription platform for private chefs. Each chef gets their own booking page, menus and prices, request desk, calendar and calendar feed. The first service is the date-night dinner (a chef cooks and serves in the customer's home). In-home meal prep and meal prep with delivery are defined as separate services, switched off until they launch.
 
 ## Run locally
 
-Requires Node.js 22.9 or newer. Settings are read from a `.env` file if one exists; copy `.env.example` to `.env` to start. No third-party packages are needed.
+Requires Node.js 22.9 or newer. No third-party packages are needed. Settings are read from a `.env` file if one exists; copy `.env.example` to `.env` to start.
 
 ```bash
-ADMIN_TOKEN="replace-with-a-long-random-value" npm start
+npm run create-chef -- --name "Lisa" --email lisa@example.com
+npm start
 ```
 
-Open `http://localhost:3000` for the customer site and `http://localhost:3000/admin.html` for the request desk. The admin token is supplied to the server as an environment variable; do not put it in Git. Requests are stored in `data/dnd.sqlite`, which is ignored by Git. The request desk holds its token only in memory for that tab and clears it on refresh.
+`create-chef` prints the chef's booking page address and a temporary password (shown once). Then open:
 
-Run `npm test` for the API, admin desk and email tests.
+- `http://localhost:3000/c/lisa` for Lisa's booking page (`/` goes to the first chef)
+- `http://localhost:3000/admin.html` for the chef desk (sign in with the chef's email and password)
 
-## Owner settings and menus
+Run `npm test` for the full test suite.
 
-- `config/business.js`: business name, chef name, booking window (how far ahead customers can book; default 30 days), minimum lead time, grocery delivery days before dinner (2), guest limits. A new owner edits this file. `BOOKING_WINDOW_DAYS` and `BOOKING_MIN_LEAD_DAYS` in `.env` override it.
-- `config/menus.js`: the menus. Each ingredient is marked `customer` (on the customer's grocery list, bought at their own store) or `chef` (the chef brings it and it is billed through the business). Menus can require equipment; the steak dinner requires a gas or pellet grill. Prices and quantities are samples.
-- `booking.js`: the single place prices, grocery lists and booking dates are calculated. The grocery delivery date is dinner date minus the delivery days, and is stored with each request for the chef's calendar.
-- `GET /api/menus` returns the public catalog; `GET /api/quote?menu=steakhouse&guests=4` returns a price.
+## How control is layered
 
-## Chef calendar
+1. **Platform limits** (`config/platform.js`, set by the platform operator): the services and whether each is live, and hard ceilings such as 12 guests per dinner, 2 dinners per day, price bounds, booking window and minimum lead time. Chefs cannot exceed them.
+2. **Chef settings** (stored per chef; starting values in `config/business.js`): menus and prices, guest limits, booking window, lead time, dinners per day, services on or off, branding, blocked dates.
+3. **Customer choices**: pick one of the chef's menus, a guest count inside the limits, and an open date. There are no free-form quantities, so an order always fits one chef in a home kitchen.
 
-- The chef blocks out unavailable dates in the request desk's **Calendar** view. Customers can't request blocked or fully booked dates, and the request form says so as soon as a date is picked.
-- Only **confirmed** dinners hold a date (`maxDinnersPerDay`, default 1). Confirming a request that clashes with a block or another confirmed dinner is refused, and so is blocking a date that has a confirmed dinner.
-- Each confirmed dinner puts two events on the chef's own calendar through a subscription feed at `/calendar.ics?key=CALENDAR_FEED_TOKEN`: **Groceries arrive** on the delivery date (the calendar trigger) and the **dinner** itself, timed from the confirmed arrival time and the menu's cooking hours.
-- `GET /api/availability` lists unavailable dates in the booking window, with no customer details.
+## Chef accounts and the desk
 
-## Email alerts
+- Chefs sign in with email and password (stored as salted scrypt hashes). The session is a private cookie (HttpOnly, SameSite=Lax, Secure on https) that lasts 14 days; signing out ends it. Repeated wrong passwords are blocked for 15 minutes.
+- Every desk route (`/api/desk/...`) is scoped to the signed-in chef: a chef can't see or change another chef's requests, blocks or calendar.
+- The desk has the request list (filters, search, status, quote, arrival time, private notes) and the calendar (month view, block dates).
 
-When a request comes in, the server emails an alert to `OWNER_EMAIL` with every detail of the request and a link to the request desk. Replying to the alert replies to the customer. A confirmation for the customer is also prepared; with `CUSTOMER_EMAILS=test` (the default) it goes to `OWNER_EMAIL` instead, with the customer's address in the subject, so nothing reaches customers while testing.
+## Menus, pricing and dates
 
-With `EMAIL_TRANSPORT=log` (the default) emails are printed to the server log instead of sent. To send real email, set `EMAIL_TRANSPORT` to `resend` or `postmark` and fill in `EMAIL_FROM` and `EMAIL_API_KEY`. See `.env.example` for every setting. A failed email is logged and never blocks a customer's request from being saved.
+- Each chef's menus are stored in the database. New chefs start with the four sample menus in `config/menus.js` (prices are samples). Each ingredient is `customer` (on the customer's grocery list) or `chef` (the chef brings it; billed through the business). Menus can require equipment; the steak dinner requires a gas or pellet grill.
+- `booking.js` is the single place prices, grocery lists and booking dates are calculated. The grocery delivery date (dinner minus 2 days) is stored with each request and is the trigger on the chef's calendar.
 
-## Current scope
+## Calendar
 
-- Responsive public pages for the experience, planning options, grocery process, and request form.
-- Server-validated request intake and SQLite persistence.
-- Admin request desk, protected by an environment token: filter by status, search by name, email, phone or ZIP, sort by dinner date or newest request, and open a request to see contact links, dietary and kitchen notes, and the customer's message.
-- For each request the operator can set the status (new, contacted, quoted, confirmed, closed), a chef service quote, a confirmed arrival time, and private notes. Requests with dietary needs are flagged in the list.
-- Databases from the first build are upgraded automatically when the server starts; no requests are lost.
-- Email alerts for new requests (see above).
-- No payment collection, calendar reservation, grocery integration, or live public deployment yet. A request is explicitly unconfirmed until a chef responds.
+- Blocked and fully booked dates can't be requested; the booking form checks the date as soon as it's picked. Only confirmed dinners hold a date. Confirming over a clash, or blocking a date with a confirmed dinner, is refused.
+- Each chef has a private feed at `/calendar/<slug>.ics?key=<chef key>`, shown in their desk with a copy button. Google Calendar, Apple Calendar, Outlook and other apps can subscribe to it. It lists **Groceries arrive** on the delivery date and the **dinner** itself for confirmed bookings.
 
-Before a public launch, configure HTTPS, a durable hosted database, privacy policy, real chef/service-area details, a verified email sending domain, rate limiting and abuse protection, and appropriate account-based admin authentication. Do not deploy with the demo token or a temporary filesystem for customer data.
+## Email
+
+When a request comes in, the chef gets an alert with every detail; replying goes to the customer. Customers get a confirmation that plays back their choice. With `EMAIL_TEST_INBOX` set, every email goes to that address instead (use while testing). With `EMAIL_TRANSPORT=log` (default) emails are printed rather than sent; set `resend` or `postmark` plus `EMAIL_FROM` and `EMAIL_API_KEY` to send. A failed email never blocks a request.
+
+## Public API (per chef)
+
+- `GET /api/c/<slug>/menus`, `GET /api/c/<slug>/quote?menu=steakhouse&guests=4`, `GET /api/c/<slug>/availability`, `POST /api/c/<slug>/requests`
+
+## Not built yet
+
+Booking payment (Stripe Connect placeholder), chef controls in the desk (menu and price editor, services, branding), chef sign-up and subscription billing, in-home and off-site prep services, grocery lists to Instacart, the AI dinner guide, spam protection, deployment. Before a public launch: HTTPS, a durable hosted database, privacy policy and terms, a verified email domain, rate limiting on public forms.

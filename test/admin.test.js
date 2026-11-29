@@ -4,35 +4,29 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { createApp } from '../server.js';
+import { withApp, startApp, LISA } from './helpers.js';
 
-const token = 'test-secret-long-enough';
-const auth = { Authorization: `Bearer ${token}` };
-const json = { 'Content-Type': 'application/json' };
-
-async function start(databasePath) {
-  const server = await createApp({ databasePath, adminToken: token });
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  return { server, base: `http://127.0.0.1:${server.address().port}` };
-}
-
-async function submit(base) {
-  const date = new Date(Date.now() + 10 * 86400000).toISOString().slice(0, 10);
-  const res = await fetch(`${base}/api/requests`, { method: 'POST', headers: json, body: JSON.stringify({ name: 'Ana Ruiz', email: 'ana@example.com', phone: '480-555-0111', eventDate: date, guestCount: 2, menuId: 'amalfi-coast', postalCode: '85201' }) });
-  return (await res.json()).id;
-}
-
-test('operators can save notes, a quote, and a confirmed time', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'dnd-admin-'));
-  const { server, base } = await start(join(dir, 'a.sqlite'));
-  try {
-    const id = await submit(base);
-    const { requests, statuses } = await (await fetch(`${base}/api/admin/requests`, { headers: auth })).json();
+test('a request is stored and visible only to the signed-in chef', async () => {
+  await withApp(async app => {
+    const res = await app.request({ dietaryNotes: 'No peanuts' });
+    assert.equal(res.status, 201);
+    const { id, status } = await res.json();
+    assert.equal(status, 'new');
+    assert.equal((await fetch(`${app.url}/api/desk/requests`)).status, 401);
+    const { requests, statuses } = await (await app.desk('requests')).json();
     assert.deepEqual(statuses, ['new', 'contacted', 'quoted', 'confirmed', 'closed']);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].id, id);
+    assert.equal(requests[0].dietary_notes, 'No peanuts');
     assert.equal(requests[0].menu_name, 'Amalfi Coast');
-    assert.equal(requests[0].admin_notes, '');
+    assert.equal((await app.request({ eventDate: '2020-01-01' })).status, 400);
+  });
+});
 
-    const res = await fetch(`${base}/api/admin/requests/${id}`, { method: 'PATCH', headers: { ...auth, ...json }, body: JSON.stringify({ status: 'quoted', adminNotes: '  Called, wants dessert soufflé ', quoteAmount: 285.5, confirmedTime: '18:30' }) });
+test('chefs can save notes, a quote, and a confirmed time', async () => {
+  await withApp(async app => {
+    const { id } = await (await app.request()).json();
+    const res = await app.patch(id, { status: 'quoted', adminNotes: '  Called, wants dessert soufflé ', quoteAmount: 285.5, confirmedTime: '18:30' });
     assert.equal(res.status, 200);
     const { request } = await res.json();
     assert.equal(request.status, 'quoted');
@@ -40,54 +34,42 @@ test('operators can save notes, a quote, and a confirmed time', async () => {
     assert.equal(request.quote_amount, 285.5);
     assert.equal(request.confirmed_time, '18:30');
     assert.ok(request.updated_at);
-
-    const cleared = await (await fetch(`${base}/api/admin/requests/${id}`, { method: 'PATCH', headers: { ...auth, ...json }, body: JSON.stringify({ quoteAmount: null }) })).json();
+    const cleared = await (await app.patch(id, { quoteAmount: null })).json();
     assert.equal(cleared.request.quote_amount, null);
     assert.equal(cleared.request.status, 'quoted');
-  } finally {
-    await new Promise(resolve => server.close(resolve));
-    await rm(dir, { recursive: true, force: true });
-  }
+  });
 });
 
-test('bad admin updates are rejected without changing anything', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'dnd-admin-'));
-  const { server, base } = await start(join(dir, 'b.sqlite'));
-  try {
-    const id = await submit(base);
-    const patch = body => fetch(`${base}/api/admin/requests/${id}`, { method: 'PATCH', headers: { ...auth, ...json }, body: JSON.stringify(body) });
-    assert.equal((await patch({ quoteAmount: -5 })).status, 400);
-    assert.equal((await patch({ quoteAmount: '200' })).status, 400);
-    assert.equal((await patch({ confirmedTime: '7pm' })).status, 400);
-    assert.equal((await patch({ status: 'paid' })).status, 400);
-    assert.equal((await patch({})).status, 400);
-    assert.equal((await fetch(`${base}/api/admin/requests/${id}`, { method: 'PATCH', headers: json, body: '{"status":"closed"}' })).status, 401);
-    const { requests } = await (await fetch(`${base}/api/admin/requests`, { headers: auth })).json();
+test('bad desk updates are rejected without changing anything', async () => {
+  await withApp(async app => {
+    const { id } = await (await app.request()).json();
+    for (const bad of [{ quoteAmount: -5 }, { quoteAmount: '200' }, { confirmedTime: '7pm' }, { status: 'paid' }, {}]) assert.equal((await app.patch(id, bad)).status, 400, JSON.stringify(bad));
+    assert.equal((await fetch(`${app.url}/api/desk/requests/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: '{"status":"closed"}' })).status, 401);
+    assert.equal((await app.desk(`requests/${id}`, { method: 'PATCH', body: '{"status":"closed"}', headers: { 'Content-Type': 'text/plain' } })).status, 415);
+    const { requests } = await (await app.desk('requests')).json();
     assert.equal(requests[0].status, 'new');
     assert.equal(requests[0].quote_amount, null);
-  } finally {
-    await new Promise(resolve => server.close(resolve));
-    await rm(dir, { recursive: true, force: true });
-  }
+  });
 });
 
-test('a database from the first build is upgraded without losing requests', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'dnd-admin-'));
+test('a database from the single-chef build is upgraded and given to the first chef', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dnd-old-'));
   const path = join(dir, 'old.sqlite');
   const old = new DatabaseSync(path);
   old.exec(`CREATE TABLE requests (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL, phone TEXT NOT NULL, event_date TEXT NOT NULL, guest_count INTEGER NOT NULL, menu_id TEXT NOT NULL, occasion TEXT NOT NULL, postal_code TEXT NOT NULL, dietary_notes TEXT NOT NULL, kitchen_notes TEXT NOT NULL, message TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'new')`);
   old.prepare('INSERT INTO requests VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run('11111111-1111-4111-8111-111111111111', '2026-11-20T10:00:00Z', 'Old Guest', 'old@example.com', '6025550100', '2026-12-31', 2, 'signature', '', '85001', '', '', '', 'contacted');
+  old.exec(`CREATE TABLE blocks (id TEXT PRIMARY KEY, start_date TEXT NOT NULL, end_date TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)`);
+  old.prepare('INSERT INTO blocks VALUES (?,?,?,?,?)').run('22222222-2222-4222-8222-222222222222', '2026-12-20', '2026-12-21', 'Trip', '2026-11-20T10:00:00Z');
   old.close();
-  const { server, base } = await start(path);
+  const app = await startApp({ databasePath: path });
   try {
-    const { requests } = await (await fetch(`${base}/api/admin/requests`, { headers: auth })).json();
+    const { requests } = await (await app.desk('requests')).json();
     assert.equal(requests.length, 1);
     assert.equal(requests[0].name, 'Old Guest');
     assert.equal(requests[0].status, 'contacted');
     assert.equal(requests[0].admin_notes, '');
     assert.equal(requests[0].menu_name, 'Signature dinner');
-  } finally {
-    await new Promise(resolve => server.close(resolve));
-    await rm(dir, { recursive: true, force: true });
-  }
+    const cal = await (await app.desk('calendar?from=2026-12-01&to=2026-12-31')).json();
+    assert.equal(cal.blocks.length, 1);
+  } finally { await app.close(); await rm(dir, { recursive: true, force: true }); }
 });

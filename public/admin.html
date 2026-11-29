@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex, nofollow">
-  <title>Request desk | Date Night Dinners</title>
+  <title>Chef desk | DND</title>
   <link rel="stylesheet" href="/admin.css">
   <script src="/admin.js" defer></script>
 </head>
@@ -12,11 +12,13 @@
   <section class="lock" id="lock">
     <form class="lock-panel" id="auth">
       <a class="mark" href="/" aria-label="Date Night Dinners website">D<span>·</span>N<span>·</span>D</a>
-      <h1>Request desk</h1>
-      <p>Enter the admin token to see dinner requests. It stays in this tab only and clears when you refresh.</p>
-      <label for="token">Admin token</label>
-      <input id="token" type="password" required autocomplete="off" spellcheck="false">
-      <button class="btn btn-primary" type="submit">Open request desk</button>
+      <h1>Chef desk</h1>
+      <p>Sign in to see your dinner requests and calendar.</p>
+      <label for="email">Email</label>
+      <input id="email" type="email" required autocomplete="username" spellcheck="false">
+      <label for="password">Password</label>
+      <input id="password" type="password" required autocomplete="current-password">
+      <button class="btn btn-primary" type="submit">Sign in</button>
       <p class="lock-status" id="lock-status" role="status" aria-live="polite"></p>
     </form>
   </section>
@@ -24,14 +26,15 @@
   <div class="desk" id="desk" hidden>
     <header class="topbar">
       <a class="mark" href="/" aria-label="Date Night Dinners website">D<span>·</span>N<span>·</span>D</a>
-      <h1 class="topbar-title">Request desk</h1>
+      <h1 class="topbar-title" id="desk-title">Chef desk</h1>
       <nav class="views" aria-label="Desk views">
         <button type="button" class="view-tab" data-view="requests" aria-pressed="true">Requests</button>
         <button type="button" class="view-tab" data-view="calendar" aria-pressed="false">Calendar</button>
       </nav>
       <p class="topbar-count" id="count"></p>
       <button class="btn btn-quiet" id="refresh" type="button">Refresh</button>
-      <button class="btn btn-quiet" id="lock-desk" type="button">Lock desk</button>
+      <a class="btn btn-quiet" id="my-page" href="/" target="_blank" rel="noopener">My booking page</a>
+      <button class="btn btn-quiet" id="lock-desk" type="button">Sign out</button>
     </header>
 
     <div class="toolbar" id="requests-toolbar">

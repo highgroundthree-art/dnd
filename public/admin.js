@@ -12,7 +12,7 @@ const el = (tag, props = {}, ...children) => {
 };
 
 const labels = { all: 'All', new: 'New', contacted: 'Contacted', quoted: 'Quoted', confirmed: 'Confirmed', closed: 'Closed' };
-const state = { token: '', requests: [], statuses: ['new', 'contacted', 'quoted', 'confirmed', 'closed'], filter: 'all', query: '', sort: 'event', selectedId: null, draft: null };
+const state = { chef: null, requests: [], statuses: ['new', 'contacted', 'quoted', 'confirmed', 'closed'], filter: 'all', query: '', sort: 'event', selectedId: null, draft: null };
 
 const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Phoenix', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 const parseDay = iso => { const [y, m, d] = iso.split('-').map(Number); return new Date(y, m - 1, d); };
@@ -31,15 +31,15 @@ function toast(message) {
 }
 
 async function api(path, options = {}) {
-  const response = await fetch(path, { ...options, headers: { Authorization: `Bearer ${state.token}`, ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...options.headers } });
+  const response = await fetch(path, { ...options, headers: { ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...options.headers } });
   const data = await response.json().catch(() => ({}));
-  if (response.status === 401) { lock('That token was not accepted. Enter it again.'); throw new Error('Unauthorized'); }
+  if (response.status === 401) { lock('Your session ended. Sign in again.'); throw new Error('Unauthorized'); }
   if (!response.ok) throw new Error(data.error || 'The request desk could not reach the server. Check that it is running and try again.');
   return data;
 }
 
 async function load() {
-  const data = await api('/api/admin/requests');
+  const data = await api('/api/desk/requests');
   state.requests = data.requests;
   if (data.statuses) state.statuses = data.statuses;
   if (state.selectedId && !state.requests.some(r => r.id === state.selectedId)) select(null);
@@ -47,11 +47,11 @@ async function load() {
 }
 
 function lock(message = '') {
-  state.token = ''; state.requests = []; state.selectedId = null; state.draft = null;
+  state.chef = null; state.requests = []; state.selectedId = null; state.draft = null;
   $('#desk').hidden = true; $('#lock').hidden = false;
   if (typeof showView === 'function') showView('requests');
   $('#lock-status').textContent = message;
-  $('#token').focus();
+  $('#email').focus();
 }
 
 function visible() {
@@ -150,7 +150,7 @@ function renderDetail() {
     if (quoteAmount !== null && (!Number.isFinite(quoteAmount) || quoteAmount < 0)) { saveState.textContent = 'Enter the quote as a dollar amount, like 285 or 285.50.'; saveState.className = 'save-state is-error'; return; }
     saveButton.disabled = true; saveState.textContent = 'Saving…'; saveState.className = 'save-state';
     try {
-      const { request } = await api(`/api/admin/requests/${r.id}`, { method: 'PATCH', body: JSON.stringify({ status: d.status, adminNotes: d.adminNotes, confirmedTime: d.confirmedTime, quoteAmount }) });
+      const { request } = await api(`/api/desk/requests/${r.id}`, { method: 'PATCH', body: JSON.stringify({ status: d.status, adminNotes: d.adminNotes, confirmedTime: d.confirmedTime, quoteAmount }) });
       Object.assign(r, request);
       state.draft = { status: r.status, adminNotes: r.admin_notes, confirmedTime: r.confirmed_time, quote: r.quote_amount === null ? '' : String(r.quote_amount) };
       render();
@@ -202,26 +202,43 @@ function render() {
   renderDetail();
 }
 
+function openDesk(chef) {
+  state.chef = chef;
+  $('#desk-title').textContent = `${chef.name}\u2019s desk`;
+  $('#my-page').href = `/c/${chef.slug}`;
+  $('#lock').hidden = true; $('#desk').hidden = false; $('#lock-status').textContent = '';
+}
+
 $('#auth').addEventListener('submit', async event => {
   event.preventDefault();
-  const input = $('#token');
-  state.token = input.value; input.value = '';
   const button = event.submitter || $('#auth button');
-  button.disabled = true; $('#lock-status').textContent = 'Opening…';
+  button.disabled = true; $('#lock-status').textContent = 'Signing in\u2026';
   try {
+    const response = await fetch('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: $('#email').value, password: $('#password').value }) });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || 'Sign-in failed. Try again.');
+    $('#password').value = '';
+    openDesk(data.chef);
     await load();
-    $('#lock').hidden = true; $('#desk').hidden = false; $('#lock-status').textContent = '';
   } catch (error) {
-    if (error.message !== 'Unauthorized') lock(error.message);
+    $('#lock-status').textContent = error.message;
   } finally { button.disabled = false; }
 });
+
+// Stay signed in across refreshes: the session lives in a private cookie.
+fetch('/api/auth/me').then(r => r.ok ? r.json() : null).then(data => { if (data) { openDesk(data.chef); return load(); } }).catch(() => {});
+
 $('#search').addEventListener('input', e => { state.query = e.target.value; renderTickets(); });
 $('#sort').addEventListener('change', e => { state.sort = e.target.value; renderTickets(); });
 $('#refresh').addEventListener('click', async () => {
   if (isDirty() && !window.confirm('Refreshing will discard your unsaved changes. Continue?')) return;
   try { await load(); select(state.selectedId); toast('Requests refreshed'); } catch (error) { if (error.message !== 'Unauthorized') toast(error.message); }
 });
-$('#lock-desk').addEventListener('click', () => { if (!isDirty() || window.confirm('Lock the desk and discard unsaved changes?')) lock(); });
+$('#lock-desk').addEventListener('click', async () => {
+  if (isDirty() && !window.confirm('Sign out and discard unsaved changes?')) return;
+  await fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
+  lock();
+});
 window.addEventListener('beforeunload', event => { if (isDirty()) event.preventDefault(); });
 
 // ----- Calendar view -----
@@ -241,7 +258,7 @@ function showView(view) {
   if (view === 'calendar') {
     if (cal.month) { loadCalendar(); return; }
     // Open on the month of the first bookable date, so the chef sees what's coming.
-    fetch('/api/availability').then(r => r.json()).then(a => a.earliest.slice(0, 7)).catch(() => isoToday().slice(0, 7))
+    api(`/api/desk/calendar?from=${isoToday()}&to=${isoToday()}`).then(a => a.earliest.slice(0, 7)).catch(() => isoToday().slice(0, 7))
       .then(month => { cal.month = month; loadCalendar(); });
   }
 }
@@ -250,8 +267,8 @@ async function loadCalendar() {
   const first = monthStart(cal.month);
   const from = plusDays(first, -7), to = plusDays(first, daysIn(cal.month) + 7);
   try {
-    const data = await api(`/api/admin/calendar?from=${from}&to=${to}`);
-    cal.data = data; cal.feedConfigured = data.feedConfigured;
+    const data = await api(`/api/desk/calendar?from=${from}&to=${to}`);
+    cal.data = data;
     renderCalendar();
   } catch (error) { if (error.message !== 'Unauthorized') toast(error.message); }
 }
@@ -285,15 +302,19 @@ function renderCalendar() {
   $('#blocks').replaceChildren(...(upcoming.length ? upcoming.map(b => el('li', {},
     el('span', {}, el('strong', {}, shortRange(b.start_date, b.end_date)), b.note ? ` ${b.note}` : ''),
     el('button', { type: 'button', class: 'btn btn-quiet btn-small', onclick: async () => {
-      try { await api(`/api/admin/blocks/${b.id}`, { method: 'DELETE' }); toast(`Unblocked ${shortRange(b.start_date, b.end_date)}`); loadCalendar(); }
+      try { await api(`/api/desk/blocks/${b.id}`, { method: 'DELETE' }); toast(`Unblocked ${shortRange(b.start_date, b.end_date)}`); loadCalendar(); }
       catch (error) { if (error.message !== 'Unauthorized') toast(error.message); }
     } }, 'Unblock'))) : [el('li', { class: 'none' }, 'No dates blocked in this view.')]));
 
+  const feedUrl = state.chef?.feedUrl?.startsWith('/') ? `${location.origin}${state.chef.feedUrl}` : state.chef?.feedUrl;
+  const copy = el('button', { type: 'button', class: 'btn btn-quiet btn-small', onclick: async () => {
+    try { await navigator.clipboard.writeText(feedUrl); toast('Calendar link copied'); } catch { toast('Select the link and copy it'); }
+  } }, 'Copy link');
   $('#feed-help').replaceChildren(
     el('h3', {}, 'Bookings on your phone'),
-    cal.feedConfigured
-      ? el('p', {}, `Confirmed dinners and grocery deliveries appear in any calendar app that can subscribe by URL, such as Google Calendar. Subscribe to ${location.origin}/calendar.ics?key= followed by your calendar key (CALENDAR_FEED_TOKEN in the server settings).`)
-      : el('p', {}, 'To see bookings in Google Calendar or another calendar app, set CALENDAR_FEED_TOKEN in the server settings, then subscribe to /calendar.ics?key= followed by that value.'));
+    el('p', {}, 'Add this private link to Google Calendar ("Other calendars", then "From URL") or Apple Calendar ("New Calendar Subscription"). Confirmed dinners and grocery deliveries appear there automatically. Keep the link private.'),
+    el('input', { class: 'feed-url', readonly: true, value: feedUrl || '', 'aria-label': 'Your private calendar link', onfocus: e => e.target.select() }),
+    copy);
 }
 
 $('#block-form').addEventListener('submit', async event => {
@@ -302,7 +323,7 @@ $('#block-form').addEventListener('submit', async event => {
   const startDate = $('#block-start').value, endDate = $('#block-end').value || startDate;
   statusLine.className = 'save-state'; statusLine.textContent = 'Blocking…';
   try {
-    await api('/api/admin/blocks', { method: 'POST', body: JSON.stringify({ startDate, endDate, note: $('#block-note').value }) });
+    await api('/api/desk/blocks', { method: 'POST', body: JSON.stringify({ startDate, endDate, note: $('#block-note').value }) });
     statusLine.textContent = '';
     event.target.reset();
     toast(`Blocked ${shortRange(startDate, endDate)}`);
