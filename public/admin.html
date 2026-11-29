@@ -1,1 +1,61 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>DND · Request desk</title><link rel="stylesheet" href="/styles.css"><script src="/admin.js" defer></script></head><body><header class="nav"><a class="brand" href="/">D·N·D</a><span>REQUEST DESK</span></header><main class="section"><p class="eyebrow">PRIVATE OPERATIONS</p><h1>Booking requests</h1><p>This page requires the server's admin token. Enter it to view requests; it is held only in this tab until you close or refresh it.</p><form id="auth" style="max-width:550px"><label>Admin token <input id="token" type="password" required autocomplete="off"></label><button class="button">Load requests</button><p id="status" role="status"></p></form><div id="requests"></div></main></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Request desk | Date Night Dinners</title>
+  <link rel="stylesheet" href="/admin.css">
+  <script src="/admin.js" defer></script>
+</head>
+<body class="desk-body">
+  <section class="lock" id="lock">
+    <form class="lock-panel" id="auth">
+      <a class="mark" href="/" aria-label="Date Night Dinners website">D<span>·</span>N<span>·</span>D</a>
+      <h1>Request desk</h1>
+      <p>Enter the admin token to see dinner requests. It stays in this tab only and clears when you refresh.</p>
+      <label for="token">Admin token</label>
+      <input id="token" type="password" required autocomplete="off" spellcheck="false">
+      <button class="btn btn-primary" type="submit">Open request desk</button>
+      <p class="lock-status" id="lock-status" role="status" aria-live="polite"></p>
+    </form>
+  </section>
+
+  <div class="desk" id="desk" hidden>
+    <header class="topbar">
+      <a class="mark" href="/" aria-label="Date Night Dinners website">D<span>·</span>N<span>·</span>D</a>
+      <h1 class="topbar-title">Request desk</h1>
+      <p class="topbar-count" id="count"></p>
+      <button class="btn btn-quiet" id="refresh" type="button">Refresh</button>
+      <button class="btn btn-quiet" id="lock-desk" type="button">Lock desk</button>
+    </header>
+
+    <div class="toolbar">
+      <div class="filters" id="filters" role="group" aria-label="Show requests by status"></div>
+      <div class="tools">
+        <label class="visually-hidden" for="search">Search requests</label>
+        <input id="search" type="search" placeholder="Search name, email, phone or ZIP" autocomplete="off">
+        <label class="visually-hidden" for="sort">Sort requests</label>
+        <select id="sort">
+          <option value="event">Soonest dinner first</option>
+          <option value="received">Newest request first</option>
+        </select>
+      </div>
+    </div>
+
+    <main class="workspace">
+      <section class="rail" aria-label="Requests">
+        <ol class="tickets" id="tickets"></ol>
+        <p class="empty" id="empty" hidden></p>
+      </section>
+      <section class="detail" id="detail" aria-live="polite">
+        <div class="detail-empty" id="detail-empty">
+          <p>Choose a request to see the details and plan the dinner.</p>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <p class="toast" id="toast" role="status" aria-live="polite"></p>
+</body>
+</html>

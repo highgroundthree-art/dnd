@@ -24,6 +24,12 @@ export async function createApp({ databasePath = 'data/dnd.sqlite', adminToken =
     kitchen_notes TEXT NOT NULL, message TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'new'
   )`);
+  const existing = new Set(db.prepare('PRAGMA table_info(requests)').all().map(c => c.name));
+  const added = { admin_notes: "TEXT NOT NULL DEFAULT ''", quote_amount: 'REAL', confirmed_time: "TEXT NOT NULL DEFAULT ''", updated_at: 'TEXT' };
+  for (const [column, type] of Object.entries(added)) if (!existing.has(column)) db.exec(`ALTER TABLE requests ADD COLUMN ${column} ${type}`);
+  const statuses = ['new', 'contacted', 'quoted', 'confirmed', 'closed'];
+  const menuName = id => menus.find(m => m.id === id)?.name || id;
+  const withMenu = row => row && { ...row, menu_name: menuName(row.menu_id) };
 
   const send = (res, status, body) => {
     res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
@@ -74,16 +80,39 @@ export async function createApp({ databasePath = 'data/dnd.sqlite', adminToken =
       if (url.pathname === '/api/admin/requests' && req.method === 'GET') {
         if (!adminToken) return send(res, 503, { error: 'Admin access is not configured.' });
         if (!authorized(req)) return send(res, 401, { error: 'Unauthorized.' });
-        return send(res, 200, { requests: db.prepare('SELECT * FROM requests ORDER BY created_at DESC LIMIT 200').all() });
+        return send(res, 200, { statuses, requests: db.prepare('SELECT * FROM requests ORDER BY created_at DESC LIMIT 200').all().map(withMenu) });
       }
       const match = url.pathname.match(/^\/api\/admin\/requests\/([a-f0-9-]{36})$/);
       if (match && req.method === 'PATCH') {
         if (!adminToken) return send(res, 503, { error: 'Admin access is not configured.' });
         if (!authorized(req)) return send(res, 401, { error: 'Unauthorized.' });
-        const { status } = await body(req);
-        if (!['new', 'contacted', 'quoted', 'confirmed', 'closed'].includes(status)) return send(res, 400, { error: 'Invalid status.' });
-        const result = db.prepare('UPDATE requests SET status=? WHERE id=?').run(status, match[1]);
-        return send(res, result.changes ? 200 : 404, result.changes ? { id: match[1], status } : { error: 'Request not found.' });
+        const data = await body(req);
+        const changes = {};
+        if ('status' in data) {
+          if (!statuses.includes(data.status)) return send(res, 400, { error: 'Invalid status.' });
+          changes.status = data.status;
+        }
+        if ('adminNotes' in data) {
+          if (typeof data.adminNotes !== 'string') return send(res, 400, { error: 'Notes must be text.' });
+          changes.admin_notes = data.adminNotes.trim().slice(0, 4000);
+        }
+        if ('quoteAmount' in data) {
+          const q = data.quoteAmount;
+          if (q === null || q === '') changes.quote_amount = null;
+          else if (typeof q === 'number' && Number.isFinite(q) && q >= 0 && q <= 100000) changes.quote_amount = Math.round(q * 100) / 100;
+          else return send(res, 400, { error: 'Quote must be an amount between $0 and $100,000.' });
+        }
+        if ('confirmedTime' in data) {
+          if (data.confirmedTime !== '' && !/^([01]\d|2[0-3]):[0-5]\d$/.test(data.confirmedTime)) return send(res, 400, { error: 'Use a time like 18:30.' });
+          changes.confirmed_time = data.confirmedTime;
+        }
+        const columns = Object.keys(changes);
+        if (!columns.length) return send(res, 400, { error: 'Nothing to update.' });
+        changes.updated_at = new Date().toISOString();
+        const sets = Object.keys(changes).map(c => `${c}=?`).join(',');
+        const result = db.prepare(`UPDATE requests SET ${sets} WHERE id=?`).run(...Object.values(changes), match[1]);
+        if (!result.changes) return send(res, 404, { error: 'Request not found.' });
+        return send(res, 200, { request: withMenu(db.prepare('SELECT * FROM requests WHERE id=?').get(match[1])) });
       }
       if (url.pathname.startsWith('/api/')) return send(res, 404, { error: 'Not found.' });
       if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { error: 'Method not allowed.' });
