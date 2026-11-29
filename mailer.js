@@ -1,0 +1,137 @@
+// Outgoing email for DND. No third-party packages: providers are called over HTTPS with fetch.
+//
+// EMAIL_TRANSPORT  log (default) | resend | postmark
+// EMAIL_FROM       sender, e.g. "Date Night Dinners <hello@example.com>" (required for resend/postmark)
+// EMAIL_API_KEY    provider API key (required for resend/postmark)
+// OWNER_EMAIL      where new-request alerts go
+// CUSTOMER_EMAILS  test (default): customer confirmations are sent to OWNER_EMAIL instead, marked as a test
+//                  on: customer confirmations go to the customer
+//                  off: no customer confirmations
+// SITE_URL         public address of the site, used for the request desk link (default http://localhost:3000)
+
+const providers = {
+  async resend({ apiKey, from }, msg) {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from, to: [msg.to], subject: msg.subject, text: msg.text, html: msg.html, reply_to: msg.replyTo })
+    });
+    if (!res.ok) throw new Error(`Resend refused the email (${res.status}): ${(await res.text()).slice(0, 300)}`);
+  },
+  async postmark({ apiKey, from }, msg) {
+    const res = await fetch('https://api.postmarkapp.com/email', {
+      method: 'POST',
+      headers: { 'X-Postmark-Server-Token': apiKey, 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ From: from, To: msg.to, Subject: msg.subject, TextBody: msg.text, HtmlBody: msg.html, ReplyTo: msg.replyTo, MessageStream: 'outbound' })
+    });
+    if (!res.ok) throw new Error(`Postmark refused the email (${res.status}): ${(await res.text()).slice(0, 300)}`);
+  }
+};
+
+export function emailConfig(env = process.env) {
+  const transport = (env.EMAIL_TRANSPORT || 'log').toLowerCase();
+  const customerEmails = (env.CUSTOMER_EMAILS || 'test').toLowerCase();
+  const config = {
+    transport,
+    from: env.EMAIL_FROM || '',
+    apiKey: env.EMAIL_API_KEY || '',
+    ownerEmail: env.OWNER_EMAIL || '',
+    customerEmails: ['test', 'on', 'off'].includes(customerEmails) ? customerEmails : 'test',
+    siteUrl: (env.SITE_URL || 'http://localhost:3000').replace(/\/+$/, '')
+  };
+  const problems = [];
+  if (transport !== 'log' && !providers[transport]) problems.push(`EMAIL_TRANSPORT "${transport}" is not supported; use log, resend or postmark.`);
+  if (providers[transport] && !config.apiKey) problems.push('EMAIL_API_KEY is required to send real email.');
+  if (providers[transport] && !config.from) problems.push('EMAIL_FROM is required to send real email.');
+  if (!config.ownerEmail) problems.push('OWNER_EMAIL is not set, so new-request alerts have nowhere to go.');
+  config.problems = problems;
+  return config;
+}
+
+// Returns a mailer with send(message). In log mode, or when real sending is misconfigured,
+// messages are printed to the server log instead of sent.
+export function createMailer(config = emailConfig(), { log = console } = {}) {
+  const real = providers[config.transport] && config.apiKey && config.from;
+  for (const problem of config.problems) log.warn(`[email] ${problem}`);
+  return {
+    config,
+    async send(msg) {
+      if (!msg.to) { log.warn(`[email] Skipped "${msg.subject}": no recipient.`); return { skipped: true }; }
+      if (!real) {
+        log.info(`[email] Not sent (log mode). To: ${msg.to}\nSubject: ${msg.subject}\n\n${msg.text}\n[email] end`);
+        return { logged: true };
+      }
+      await providers[config.transport](config, msg);
+      return { sent: true };
+    }
+  };
+}
+
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const longDate = iso => { const [y, m, d] = iso.split('-').map(Number); return new Intl.DateTimeFormat('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' }).format(new Date(Date.UTC(y, m - 1, d))); };
+const shortDate = iso => { const [y, m, d] = iso.split('-').map(Number); return new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' }).format(new Date(Date.UTC(y, m - 1, d))); };
+
+function render(title, rows, paragraphs) {
+  const text = [
+    title, '',
+    ...paragraphs.filter(p => p.before).flatMap(p => [p.text, '']),
+    ...rows.map(([k, v]) => `${k}: ${v || '(none)'}`),
+    ...paragraphs.filter(p => !p.before).flatMap(p => ['', p.text])
+  ].join('\n');
+  const html = `<!doctype html><html><body style="margin:0;background:#ecebe4;font-family:Georgia,serif;color:#1d2320">
+<div style="max-width:560px;margin:0 auto;padding:28px 20px">
+<p style="font-size:22px;letter-spacing:-1px;margin:0 0 18px">D<span style="color:#a8643f">&middot;</span>N<span style="color:#a8643f">&middot;</span>D</p>
+<div style="background:#fbfaf6;border:1px solid #cfccc1;padding:24px">
+<h1 style="font-weight:400;font-size:24px;margin:0 0 14px">${esc(title)}</h1>
+${paragraphs.filter(p => p.before).map(p => `<p style="font-family:Arial,sans-serif;font-size:15px;line-height:1.5;margin:0 0 14px">${p.html ?? esc(p.text)}</p>`).join('')}
+<table style="font-family:Arial,sans-serif;font-size:15px;border-collapse:collapse;width:100%">
+${rows.map(([k, v]) => `<tr><td style="padding:6px 14px 6px 0;color:#4a524d;vertical-align:top;white-space:nowrap">${esc(k)}</td><td style="padding:6px 0;white-space:pre-wrap">${esc(v || '—')}</td></tr>`).join('')}
+</table>
+${paragraphs.filter(p => !p.before).map(p => `<p style="font-family:Arial,sans-serif;font-size:15px;line-height:1.5;margin:16px 0 0">${p.html ?? esc(p.text)}</p>`).join('')}
+</div></div></body></html>`;
+  return { text, html };
+}
+
+export function ownerAlert(request, { siteUrl }) {
+  const desk = `${siteUrl}/admin.html`;
+  const rows = [
+    ['Name', request.name], ['Dinner date', longDate(request.event_date)], ['Dinner', request.menu_name],
+    ['Guests', String(request.guest_count)], ['Occasion', request.occasion], ['ZIP code', request.postal_code],
+    ['Email', request.email], ['Phone', request.phone], ['Dietary needs', request.dietary_notes],
+    ['Kitchen', request.kitchen_notes], ['Anything else', request.message], ['Reference', request.id]
+  ];
+  return {
+    subject: `New dinner request: ${request.name}, ${shortDate(request.event_date)}${request.dietary_notes ? ' (dietary notes)' : ''}`,
+    replyTo: request.email,
+    ...render('New dinner request', rows, [
+      { before: true, text: 'A new request just came in from the website. Reply to this email to answer the customer directly.' },
+      { text: `Open the request desk: ${desk}`, html: `<a href="${esc(desk)}" style="color:#8a4f30;font-weight:bold">Open the request desk</a>` }
+    ])
+  };
+}
+
+export function customerConfirmation(request) {
+  const rows = [
+    ['Dinner date', longDate(request.event_date)], ['Dinner', request.menu_name],
+    ['Guests', String(request.guest_count)], ['Reference', request.id]
+  ];
+  return {
+    subject: 'We received your Date Night Dinners request',
+    ...render(`Thanks, ${request.name.split(/\s+/)[0]}.`, rows, [
+      { before: true, text: 'We received your dinner request. We will be in touch to talk through the menu, availability and a quote.' },
+      { text: 'Your date is not reserved until we confirm it with you. If anything changes, reply to this email.' }
+    ])
+  };
+}
+
+// Builds the emails for a new request and decides who receives each one.
+export function requestEmails(request, config) {
+  const messages = [];
+  if (config.ownerEmail) messages.push({ ...ownerAlert(request, config), to: config.ownerEmail });
+  if (config.customerEmails === 'on') messages.push({ ...customerConfirmation(request), to: request.email, replyTo: config.ownerEmail || undefined });
+  if (config.customerEmails === 'test' && config.ownerEmail) {
+    const c = customerConfirmation(request);
+    messages.push({ ...c, to: config.ownerEmail, subject: `[Test copy for ${request.email}] ${c.subject}` });
+  }
+  return messages;
+}

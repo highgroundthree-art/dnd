@@ -3,6 +3,8 @@ import { readFile, mkdir } from 'node:fs/promises';
 import { join, extname, resolve } from 'node:path';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { createMailer, requestEmails, emailConfig } from './mailer.js';
+const emailConfigSummary = () => emailConfig();
 
 const menus = Object.freeze([
   { id: 'signature', name: 'Signature dinner', detail: 'A planned three-course evening with a menu chosen together.', note: 'Chef service quoted after your request' },
@@ -13,7 +15,7 @@ const menus = Object.freeze([
 const publicRoot = resolve('public');
 const mime = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml' };
 
-export async function createApp({ databasePath = 'data/dnd.sqlite', adminToken = process.env.ADMIN_TOKEN } = {}) {
+export async function createApp({ databasePath = 'data/dnd.sqlite', adminToken = process.env.ADMIN_TOKEN, mailer = createMailer() } = {}) {
   await mkdir(resolve(databasePath, '..'), { recursive: true });
   const db = new DatabaseSync(databasePath);
   db.exec(`CREATE TABLE IF NOT EXISTS requests (
@@ -75,6 +77,10 @@ export async function createApp({ databasePath = 'data/dnd.sqlite', adminToken =
         const id = randomUUID();
         db.prepare(`INSERT INTO requests (id,created_at,name,email,phone,event_date,guest_count,menu_id,occasion,postal_code,dietary_notes,kitchen_notes,message)
           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, new Date().toISOString(), name, email, phone, eventDate, guestCount, menuId, occasion, postalCode, dietaryNotes, kitchenNotes, message);
+        const saved = withMenu(db.prepare('SELECT * FROM requests WHERE id=?').get(id));
+        for (const msg of requestEmails(saved, mailer.config)) {
+          Promise.resolve().then(() => mailer.send(msg)).catch(err => console.error(`[email] Could not send "${msg.subject}" to ${msg.to}: ${err.message}`));
+        }
         return send(res, 201, { id, status: 'new', message: 'Your request was received. Your date is not confirmed until the chef contacts you.' });
       }
       if (url.pathname === '/api/admin/requests' && req.method === 'GET') {
@@ -135,5 +141,9 @@ export async function createApp({ databasePath = 'data/dnd.sqlite', adminToken =
 
 if (process.argv[1] && resolve(process.argv[1]) === resolve('server.js')) {
   const server = await createApp();
-  server.listen(Number(process.env.PORT || 3000), () => console.log(`DND running at http://localhost:${server.address().port}`));
+  server.listen(Number(process.env.PORT || 3000), () => {
+    console.log(`DND running at http://localhost:${server.address().port}`);
+    const { transport, ownerEmail, customerEmails } = emailConfigSummary();
+    console.log(`Email: ${transport}, alerts to ${ownerEmail || '(not set)'}, customer emails ${customerEmails}`);
+  });
 }
