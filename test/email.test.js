@@ -24,8 +24,8 @@ async function withServer(mailer, fn) {
 
 const request = (overrides = {}) => ({
   name: 'Ana Ruiz', email: 'ana@example.com', phone: '480-555-0111',
-  eventDate: new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
-  guestCount: 2, menuId: 'celebration', postalCode: '85201', dietaryNotes: 'Shellfish allergy', ...overrides
+  eventDate: new Date(Date.now() + 10 * 86400000).toISOString().slice(0, 10),
+  guestCount: 2, menuId: 'amalfi-coast', postalCode: '85201', dietaryNotes: 'Shellfish allergy', ...overrides
 });
 const post = (base, body) => fetch(`${base}/api/requests`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
@@ -43,12 +43,15 @@ test('in test mode, the owner gets the alert and the customer copy; the customer
     assert.match(alert.subject, /^New dinner request: Ana Ruiz, .+ \(dietary notes\)$/);
     assert.equal(alert.replyTo, 'ana@example.com');
     assert.match(alert.text, /Shellfish allergy/);
-    assert.match(alert.text, /A little more to celebrate/);
+    assert.match(alert.text, /Amalfi Coast/);
     assert.match(alert.text, /https:\/\/dnd\.example\/admin\.html/);
     assert.match(alert.text, new RegExp(id));
-    assert.equal(copy.subject, '[Test copy for ana@example.com] We received your Date Night Dinners request');
+    assert.equal(copy.subject, '[Test copy for ana@example.com] Your Amalfi Coast dinner request');
     assert.match(copy.text, /Thanks, Ana\./);
-    assert.match(copy.text, /not reserved/);
+    assert.match(copy.text, /Lisa is checking her calendar for .+ Once she confirms, you will get your grocery list, timed to arrive /);
+    assert.match(copy.text, /Nothing is charged or booked yet/);
+    assert.match(copy.text, /Estimated total: \$\d+–\$\d+, groceries included/);
+    assert.doesNotMatch(copy.text, /talk through/);
     assert.doesNotMatch(copy.text, /Shellfish|480-555/);
   });
 });

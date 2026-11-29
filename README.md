@@ -14,6 +14,13 @@ Open `http://localhost:3000` for the customer site and `http://localhost:3000/ad
 
 Run `npm test` for the API, admin desk and email tests.
 
+## Owner settings and menus
+
+- `config/business.js`: business name, chef name, booking window (how far ahead customers can book; default 30 days), minimum lead time, grocery delivery days before dinner (2), guest limits. A new owner edits this file. `BOOKING_WINDOW_DAYS` and `BOOKING_MIN_LEAD_DAYS` in `.env` override it.
+- `config/menus.js`: the menus. Each ingredient is marked `customer` (on the customer's grocery list, bought at their own store) or `chef` (the chef brings it and it is billed through the business). Menus can require equipment; the steak dinner requires a gas or pellet grill. Prices and quantities are samples.
+- `booking.js`: the single place prices, grocery lists and booking dates are calculated. The grocery delivery date is dinner date minus the delivery days, and is stored with each request for the chef's calendar.
+- `GET /api/menus` returns the public catalog; `GET /api/quote?menu=steakhouse&guests=4` returns a price.
+
 ## Email alerts
 
 When a request comes in, the server emails an alert to `OWNER_EMAIL` with every detail of the request and a link to the request desk. Replying to the alert replies to the customer. A confirmation for the customer is also prepared; with `CUSTOMER_EMAILS=test` (the default) it goes to `OWNER_EMAIL` instead, with the customer's address in the subject, so nothing reaches customers while testing.

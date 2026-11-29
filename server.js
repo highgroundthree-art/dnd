@@ -4,18 +4,15 @@ import { join, extname, resolve } from 'node:path';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { createMailer, requestEmails, emailConfig } from './mailer.js';
+import { findMenu, menuName, guestLimits, quote, checkDinnerDate, publicCatalog, todayIn } from './booking.js';
+import { bookingSettings } from './config/business.js';
 const emailConfigSummary = () => emailConfig();
 
-const menus = Object.freeze([
-  { id: 'signature', name: 'Signature dinner', detail: 'A planned three-course evening with a menu chosen together.', note: 'Chef service quoted after your request' },
-  { id: 'custom', name: 'Your menu, your story', detail: 'A custom dinner built around favorite flavors, an occasion, or dietary needs.', note: 'Custom planning quoted separately' },
-  { id: 'celebration', name: 'A little more to celebrate', detail: 'An intimate dinner with room for a proposal, anniversary, or special surprise.', note: 'Optional extras quoted individually' }
-]);
 
 const publicRoot = resolve('public');
 const mime = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml' };
 
-export async function createApp({ databasePath = 'data/dnd.sqlite', adminToken = process.env.ADMIN_TOKEN, mailer = createMailer() } = {}) {
+export async function createApp({ databasePath = 'data/dnd.sqlite', adminToken = process.env.ADMIN_TOKEN, mailer = createMailer(), settings = bookingSettings(), today = () => todayIn() } = {}) {
   await mkdir(resolve(databasePath, '..'), { recursive: true });
   const db = new DatabaseSync(databasePath);
   db.exec(`CREATE TABLE IF NOT EXISTS requests (
@@ -27,10 +24,10 @@ export async function createApp({ databasePath = 'data/dnd.sqlite', adminToken =
     status TEXT NOT NULL DEFAULT 'new'
   )`);
   const existing = new Set(db.prepare('PRAGMA table_info(requests)').all().map(c => c.name));
-  const added = { admin_notes: "TEXT NOT NULL DEFAULT ''", quote_amount: 'REAL', confirmed_time: "TEXT NOT NULL DEFAULT ''", updated_at: 'TEXT' };
+  const added = { admin_notes: "TEXT NOT NULL DEFAULT ''", quote_amount: 'REAL', confirmed_time: "TEXT NOT NULL DEFAULT ''", updated_at: 'TEXT',
+    grocery_delivery_date: "TEXT NOT NULL DEFAULT ''", equipment_confirmed: "TEXT NOT NULL DEFAULT ''", estimate_json: "TEXT NOT NULL DEFAULT ''" };
   for (const [column, type] of Object.entries(added)) if (!existing.has(column)) db.exec(`ALTER TABLE requests ADD COLUMN ${column} ${type}`);
   const statuses = ['new', 'contacted', 'quoted', 'confirmed', 'closed'];
-  const menuName = id => menus.find(m => m.id === id)?.name || id;
   const withMenu = row => row && { ...row, menu_name: menuName(row.menu_id) };
 
   const send = (res, status, body) => {
@@ -53,12 +50,19 @@ export async function createApp({ databasePath = 'data/dnd.sqlite', adminToken =
     try { return JSON.parse(raw); } catch { throw new Error('Please submit a valid form.'); }
   };
   const clean = (v, max) => typeof v === 'string' ? v.trim().slice(0, max) : '';
-  const validDate = v => /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T12:00:00Z`)) && new Date(`${v}T12:00:00Z`).toISOString().startsWith(v);
 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     try {
-      if (url.pathname === '/api/menus' && req.method === 'GET') return send(res, 200, { menus });
+      if (url.pathname === '/api/menus' && req.method === 'GET') return send(res, 200, publicCatalog(settings, today()));
+      if (url.pathname === '/api/quote' && req.method === 'GET') {
+        const menu = findMenu(url.searchParams.get('menu') || '');
+        if (!menu) return send(res, 404, { error: 'Choose a dinner.' });
+        const guests = Number(url.searchParams.get('guests') || 2);
+        const limits = guestLimits(menu, settings);
+        if (!Number.isInteger(guests) || guests < limits.min || guests > limits.max) return send(res, 400, { error: `${menu.name} is for ${limits.min} to ${limits.max} guests.` });
+        return send(res, 200, { quote: quote(menu, guests) });
+      }
       if (url.pathname === '/api/health' && req.method === 'GET') return send(res, 200, { status: 'ok' });
       if (url.pathname === '/api/requests' && req.method === 'POST') {
         if (!req.headers['content-type']?.startsWith('application/json')) return send(res, 415, { error: 'Send the form as JSON.' });
@@ -68,20 +72,28 @@ export async function createApp({ databasePath = 'data/dnd.sqlite', adminToken =
         const postalCode = clean(data.postalCode, 15), occasion = clean(data.occasion, 100);
         const dietaryNotes = clean(data.dietaryNotes, 1000), kitchenNotes = clean(data.kitchenNotes, 1000), message = clean(data.message, 1500);
         const guestCount = Number(data.guestCount);
-        const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Phoenix', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
-        if (!name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !/^[-+()\d\s.]{7,35}$/.test(phone)
-          || !validDate(eventDate) || eventDate < today || !Number.isInteger(guestCount) || guestCount < 2 || guestCount > 20
-          || !menus.some(m => m.id === menuId) || !/^\d{5}(?:-\d{4})?$/.test(postalCode)) {
-          return send(res, 400, { error: 'Check your name, email, phone, date, guest count, menu, and ZIP code.' });
-        }
+        const menu = findMenu(menuId);
+        if (!name) return send(res, 400, { error: 'Enter your name.' });
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return send(res, 400, { error: 'Enter a valid email address.' });
+        if (!/^[-+()\d\s.]{7,35}$/.test(phone)) return send(res, 400, { error: 'Enter a phone number we can reach you at.' });
+        if (!menu) return send(res, 400, { error: 'Choose a dinner.' });
+        const limits = guestLimits(menu, settings);
+        if (!Number.isInteger(guestCount) || guestCount < limits.min || guestCount > limits.max) return send(res, 400, { error: `${menu.name} is for ${limits.min} to ${limits.max} guests.` });
+        const dateCheck = checkDinnerDate(eventDate, settings, today());
+        if (!dateCheck.ok) return send(res, 400, { error: dateCheck.error });
+        if (!/^\d{5}(?:-\d{4})?$/.test(postalCode)) return send(res, 400, { error: 'Enter the 5-digit ZIP code where the dinner will be.' });
+        const confirmed = Array.isArray(data.equipment) ? data.equipment.filter(e => typeof e === 'string') : [];
+        const missing = menu.requires.filter(r => !confirmed.includes(r));
+        if (missing.length) return send(res, 400, { error: `${menu.name} needs a working gas grill or pellet grill. Confirm you have one, or choose another dinner.` });
+        const estimate = quote(menu, guestCount);
         const id = randomUUID();
-        db.prepare(`INSERT INTO requests (id,created_at,name,email,phone,event_date,guest_count,menu_id,occasion,postal_code,dietary_notes,kitchen_notes,message)
-          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, new Date().toISOString(), name, email, phone, eventDate, guestCount, menuId, occasion, postalCode, dietaryNotes, kitchenNotes, message);
+        db.prepare(`INSERT INTO requests (id,created_at,name,email,phone,event_date,guest_count,menu_id,occasion,postal_code,dietary_notes,kitchen_notes,message,grocery_delivery_date,equipment_confirmed,estimate_json)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, new Date().toISOString(), name, email, phone, eventDate, guestCount, menuId, occasion, postalCode, dietaryNotes, kitchenNotes, message, dateCheck.groceryDelivery, menu.requires.join(','), JSON.stringify(estimate));
         const saved = withMenu(db.prepare('SELECT * FROM requests WHERE id=?').get(id));
         for (const msg of requestEmails(saved, mailer.config)) {
           Promise.resolve().then(() => mailer.send(msg)).catch(err => console.error(`[email] Could not send "${msg.subject}" to ${msg.to}: ${err.message}`));
         }
-        return send(res, 201, { id, status: 'new', message: 'Your request was received. Your date is not confirmed until the chef contacts you.' });
+        return send(res, 201, { id, status: 'new', groceryDelivery: dateCheck.groceryDelivery, estimate, message: 'Your request was received. Your date is not confirmed until the chef confirms it.' });
       }
       if (url.pathname === '/api/admin/requests' && req.method === 'GET') {
         if (!adminToken) return send(res, 503, { error: 'Admin access is not configured.' });

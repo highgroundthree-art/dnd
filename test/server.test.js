@@ -11,8 +11,8 @@ test('a dinner request is stored and visible only to an authorized operator', as
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
-    const date = new Date(Date.now() + 90 * 86400000).toISOString().slice(0, 10);
-    const payload = { name: 'Test Guest', email: 'guest@example.com', phone: '602-555-0100', eventDate: date, guestCount: 2, menuId: 'signature', postalCode: '85001', dietaryNotes: 'No peanuts' };
+    const date = new Date(Date.now() + 10 * 86400000).toISOString().slice(0, 10);
+    const payload = { name: 'Test Guest', email: 'guest@example.com', phone: '602-555-0100', eventDate: date, guestCount: 2, menuId: 'truffle-mushroom', postalCode: '85001', dietaryNotes: 'No peanuts' };
     const created = await fetch(`${base}/api/requests`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
     assert.equal(created.status, 201);
     const { id, status } = await created.json();

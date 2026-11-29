@@ -17,8 +17,8 @@ async function start(databasePath) {
 }
 
 async function submit(base) {
-  const date = new Date(Date.now() + 60 * 86400000).toISOString().slice(0, 10);
-  const res = await fetch(`${base}/api/requests`, { method: 'POST', headers: json, body: JSON.stringify({ name: 'Ana Ruiz', email: 'ana@example.com', phone: '480-555-0111', eventDate: date, guestCount: 2, menuId: 'celebration', postalCode: '85201' }) });
+  const date = new Date(Date.now() + 10 * 86400000).toISOString().slice(0, 10);
+  const res = await fetch(`${base}/api/requests`, { method: 'POST', headers: json, body: JSON.stringify({ name: 'Ana Ruiz', email: 'ana@example.com', phone: '480-555-0111', eventDate: date, guestCount: 2, menuId: 'amalfi-coast', postalCode: '85201' }) });
   return (await res.json()).id;
 }
 
@@ -29,7 +29,7 @@ test('operators can save notes, a quote, and a confirmed time', async () => {
     const id = await submit(base);
     const { requests, statuses } = await (await fetch(`${base}/api/admin/requests`, { headers: auth })).json();
     assert.deepEqual(statuses, ['new', 'contacted', 'quoted', 'confirmed', 'closed']);
-    assert.equal(requests[0].menu_name, 'A little more to celebrate');
+    assert.equal(requests[0].menu_name, 'Amalfi Coast');
     assert.equal(requests[0].admin_notes, '');
 
     const res = await fetch(`${base}/api/admin/requests/${id}`, { method: 'PATCH', headers: { ...auth, ...json }, body: JSON.stringify({ status: 'quoted', adminNotes: '  Called, wants dessert soufflé ', quoteAmount: 285.5, confirmedTime: '18:30' }) });

@@ -1,3 +1,5 @@
+import { business } from './config/business.js';
+
 // Outgoing email for DND. No third-party packages: providers are called over HTTPS with fetch.
 //
 // EMAIL_TRANSPORT  log (default) | resend | postmark
@@ -98,7 +100,11 @@ export function ownerAlert(request, { siteUrl }) {
     ['Name', request.name], ['Dinner date', longDate(request.event_date)], ['Dinner', request.menu_name],
     ['Guests', String(request.guest_count)], ['Occasion', request.occasion], ['ZIP code', request.postal_code],
     ['Email', request.email], ['Phone', request.phone], ['Dietary needs', request.dietary_notes],
-    ['Kitchen', request.kitchen_notes], ['Anything else', request.message], ['Reference', request.id]
+    ['Kitchen', request.kitchen_notes], ['Anything else', request.message],
+    ...(request.equipment_confirmed ? [['Equipment', `Customer confirmed: ${request.equipment_confirmed.replace('grill', 'gas or pellet grill')}`]] : []),
+    ...(request.grocery_delivery_date ? [['Groceries arrive', longDate(request.grocery_delivery_date)]] : []),
+    ...(estimateOf(request) ? [['Estimated total', money(estimateOf(request).totalEstimate)]] : []),
+    ['Reference', request.id]
   ];
   return {
     subject: `New dinner request: ${request.name}, ${shortDate(request.event_date)}${request.dietary_notes ? ' (dietary notes)' : ''}`,
@@ -110,16 +116,25 @@ export function ownerAlert(request, { siteUrl }) {
   };
 }
 
+const estimateOf = request => { try { return request.estimate_json ? JSON.parse(request.estimate_json) : null; } catch { return null; } };
+const money = r => r.low === r.high ? `$${r.low}` : `$${r.low}–$${r.high}`;
+
 export function customerConfirmation(request) {
+  const chef = business.chef.name;
+  const estimate = estimateOf(request);
   const rows = [
-    ['Dinner date', longDate(request.event_date)], ['Dinner', request.menu_name],
-    ['Guests', String(request.guest_count)], ['Reference', request.id]
+    ['Dinner', request.menu_name], ['Date', longDate(request.event_date)], ['Guests', String(request.guest_count)],
+    ...(estimate ? [['Estimated total', `${money(estimate.totalEstimate)}, groceries included`]] : []),
+    ['Reference', request.id]
   ];
+  const delivery = request.grocery_delivery_date
+    ? ` Once she confirms, you will get your grocery list, timed to arrive ${longDate(request.grocery_delivery_date)}.`
+    : ' Once she confirms, you will get your grocery list.';
   return {
-    subject: 'We received your Date Night Dinners request',
+    subject: `Your ${request.menu_name} dinner request`,
     ...render(`Thanks, ${request.name.split(/\s+/)[0]}.`, rows, [
-      { before: true, text: 'We received your dinner request. We will be in touch to talk through the menu, availability and a quote.' },
-      { text: 'Your date is not reserved until we confirm it with you. If anything changes, reply to this email.' }
+      { before: true, text: `${chef} is checking her calendar for ${longDate(request.event_date)}.${delivery}` },
+      { text: 'Nothing is charged or booked yet. If anything changes, reply to this email.' }
     ])
   };
 }
