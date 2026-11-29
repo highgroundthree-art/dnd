@@ -1,0 +1,110 @@
+import http from 'node:http';
+import { readFile, mkdir } from 'node:fs/promises';
+import { join, extname, resolve } from 'node:path';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+
+const menus = Object.freeze([
+  { id: 'signature', name: 'Signature dinner', detail: 'A planned three-course evening with a menu chosen together.', note: 'Chef service quoted after your request' },
+  { id: 'custom', name: 'Your menu, your story', detail: 'A custom dinner built around favorite flavors, an occasion, or dietary needs.', note: 'Custom planning quoted separately' },
+  { id: 'celebration', name: 'A little more to celebrate', detail: 'An intimate dinner with room for a proposal, anniversary, or special surprise.', note: 'Optional extras quoted individually' }
+]);
+
+const publicRoot = resolve('public');
+const mime = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml' };
+
+export async function createApp({ databasePath = 'data/dnd.sqlite', adminToken = process.env.ADMIN_TOKEN } = {}) {
+  await mkdir(resolve(databasePath, '..'), { recursive: true });
+  const db = new DatabaseSync(databasePath);
+  db.exec(`CREATE TABLE IF NOT EXISTS requests (
+    id TEXT PRIMARY KEY, created_at TEXT NOT NULL, name TEXT NOT NULL,
+    email TEXT NOT NULL, phone TEXT NOT NULL, event_date TEXT NOT NULL,
+    guest_count INTEGER NOT NULL, menu_id TEXT NOT NULL, occasion TEXT NOT NULL,
+    postal_code TEXT NOT NULL, dietary_notes TEXT NOT NULL,
+    kitchen_notes TEXT NOT NULL, message TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'new'
+  )`);
+
+  const send = (res, status, body) => {
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+    res.end(JSON.stringify(body));
+  };
+  const authorized = req => {
+    if (!adminToken) return false;
+    const given = req.headers.authorization?.replace(/^Bearer /, '') || '';
+    const a = Buffer.from(given);
+    const b = Buffer.from(adminToken);
+    return a.length === b.length && timingSafeEqual(a, b);
+  };
+  const body = async req => {
+    let raw = '';
+    for await (const part of req) {
+      raw += part;
+      if (raw.length > 16_000) throw new Error('Request is too large.');
+    }
+    try { return JSON.parse(raw); } catch { throw new Error('Please submit a valid form.'); }
+  };
+  const clean = (v, max) => typeof v === 'string' ? v.trim().slice(0, max) : '';
+  const validDate = v => /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T12:00:00Z`)) && new Date(`${v}T12:00:00Z`).toISOString().startsWith(v);
+
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    try {
+      if (url.pathname === '/api/menus' && req.method === 'GET') return send(res, 200, { menus });
+      if (url.pathname === '/api/health' && req.method === 'GET') return send(res, 200, { status: 'ok' });
+      if (url.pathname === '/api/requests' && req.method === 'POST') {
+        if (!req.headers['content-type']?.startsWith('application/json')) return send(res, 415, { error: 'Send the form as JSON.' });
+        const data = await body(req);
+        const name = clean(data.name, 120), email = clean(data.email, 254), phone = clean(data.phone, 35);
+        const eventDate = clean(data.eventDate, 10), menuId = clean(data.menuId, 40);
+        const postalCode = clean(data.postalCode, 15), occasion = clean(data.occasion, 100);
+        const dietaryNotes = clean(data.dietaryNotes, 1000), kitchenNotes = clean(data.kitchenNotes, 1000), message = clean(data.message, 1500);
+        const guestCount = Number(data.guestCount);
+        const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Phoenix', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+        if (!name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !/^[-+()\d\s.]{7,35}$/.test(phone)
+          || !validDate(eventDate) || eventDate < today || !Number.isInteger(guestCount) || guestCount < 2 || guestCount > 20
+          || !menus.some(m => m.id === menuId) || !/^\d{5}(?:-\d{4})?$/.test(postalCode)) {
+          return send(res, 400, { error: 'Check your name, email, phone, date, guest count, menu, and ZIP code.' });
+        }
+        const id = randomUUID();
+        db.prepare(`INSERT INTO requests (id,created_at,name,email,phone,event_date,guest_count,menu_id,occasion,postal_code,dietary_notes,kitchen_notes,message)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, new Date().toISOString(), name, email, phone, eventDate, guestCount, menuId, occasion, postalCode, dietaryNotes, kitchenNotes, message);
+        return send(res, 201, { id, status: 'new', message: 'Your request was received. Your date is not confirmed until the chef contacts you.' });
+      }
+      if (url.pathname === '/api/admin/requests' && req.method === 'GET') {
+        if (!adminToken) return send(res, 503, { error: 'Admin access is not configured.' });
+        if (!authorized(req)) return send(res, 401, { error: 'Unauthorized.' });
+        return send(res, 200, { requests: db.prepare('SELECT * FROM requests ORDER BY created_at DESC LIMIT 200').all() });
+      }
+      const match = url.pathname.match(/^\/api\/admin\/requests\/([a-f0-9-]{36})$/);
+      if (match && req.method === 'PATCH') {
+        if (!adminToken) return send(res, 503, { error: 'Admin access is not configured.' });
+        if (!authorized(req)) return send(res, 401, { error: 'Unauthorized.' });
+        const { status } = await body(req);
+        if (!['new', 'contacted', 'quoted', 'confirmed', 'closed'].includes(status)) return send(res, 400, { error: 'Invalid status.' });
+        const result = db.prepare('UPDATE requests SET status=? WHERE id=?').run(status, match[1]);
+        return send(res, result.changes ? 200 : 404, result.changes ? { id: match[1], status } : { error: 'Request not found.' });
+      }
+      if (url.pathname.startsWith('/api/')) return send(res, 404, { error: 'Not found.' });
+      if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { error: 'Method not allowed.' });
+      const fileName = url.pathname === '/' ? '/index.html' : url.pathname;
+      const filePath = resolve(publicRoot, '.' + decodeURIComponent(fileName));
+      if (!filePath.startsWith(publicRoot + '/') || !mime[extname(filePath)]) return send(res, 404, { error: 'Not found.' });
+      const file = await readFile(filePath);
+      res.writeHead(200, { 'Content-Type': mime[extname(filePath)], 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'self'" });
+      res.end(req.method === 'HEAD' ? undefined : file);
+    } catch (err) {
+      if (err.code === 'ENOENT') return send(res, 404, { error: 'Not found.' });
+      if (err.message === 'Request is too large.' || err.message === 'Please submit a valid form.') return send(res, 400, { error: err.message });
+      console.error('Request failed', err);
+      send(res, 500, { error: 'Something went wrong. Please try again.' });
+    }
+  });
+  server.on('close', () => db.close());
+  return server;
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === resolve('server.js')) {
+  const server = await createApp();
+  server.listen(Number(process.env.PORT || 3000), () => console.log(`DND running at http://localhost:${server.address().port}`));
+}
